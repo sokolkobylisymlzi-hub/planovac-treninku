@@ -3913,6 +3913,62 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
     refreshCoachVideos();
     addFromArchive('coach-video:' + id);
   };
+  function getAdminSvenKey() {
+    try { return (parent.localStorage.getItem('coachpro2-sven-key') || '').trim(); }
+    catch { return ''; }
+  }
+  window.deleteDrillFromDriveAdmin = async function (id) {
+    const key = getAdminSvenKey();
+    if (!key) { toast('Chybí admin kód v Nastavení telefonu.'); return; }
+    const drill = drillById[id];
+    const title = drill?.title || id;
+    if (!confirm(`Opravdu trvale smazat cvičení „${title}“ i z Google Disku?`)) return;
+    try {
+      const targetUrl = (typeof DATA_URL === 'string' && DATA_URL) || 'https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec';
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'drill-delete', svenKey: key, drillId: id }),
+        redirect: 'follow',
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      allDrills = allDrills.filter(d => d.id !== id);
+      delete drillById[id];
+      try {
+        if (typeof CACHE_KEY === 'string') {
+          const cached = lsGet(CACHE_KEY);
+          if (cached && Array.isArray(cached.drills)) {
+            cached.drills = cached.drills.filter(d => d.id !== id);
+            cached.total = cached.drills.length;
+            lsSet(CACHE_KEY, cached);
+          }
+        }
+      } catch {}
+      closeSheetNow();
+      render();
+      toast('Cvičení bylo trvale smazáno i z Disku.');
+    } catch (err) {
+      toast('Smazání z Disku se nepodařilo: ' + err.message);
+    }
+  };
+  const originalRenderSheet = renderSheet;
+  renderSheet = function () {
+    originalRenderSheet();
+    const key = getAdminSvenKey();
+    if (!key || !sheet?.drillId) return;
+    const drill = drillById[sheet.drillId];
+    if (!drill || drill.coachVideo) return;
+    const hideBox = document.querySelector('#sheet-body .hide-box');
+    if (!hideBox || hideBox.querySelector('.admin-drive-delete')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-red admin-drive-delete';
+    btn.style.marginTop = '8px';
+    btn.textContent = '🗑 Smazat trvale i z Disku (admin)';
+    btn.onclick = () => deleteDrillFromDriveAdmin(sheet.drillId);
+    hideBox.append(btn);
+  };
   const originalLink = videoLink;
   videoLink = drill => drill?.coachVideo ? (/^https?:\/\//i.test(drill.videoUrl) ? drill.videoUrl : '') : originalLink(drill);
   const originalVideoButton = videoButton;
