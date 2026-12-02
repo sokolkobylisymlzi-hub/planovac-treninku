@@ -791,9 +791,9 @@
 // NASTAVENÍ – adresa, odkud se stahují cvičení (Google Apps Script u Drivu).
 // Prázdné = stahuje se z PC serveru (/api/mobile-drills).
 // ═══════════════════════════════════════════════════════════════════════════
-const DATA_URL = 'https://script.google.com/macros/s/AKfycbybgaePyH33yUQeYr6QNLFCUHwvN_xjBJOThXUO8X-c82FJKuakmgceNYOp6Kd8nESK9w/exec';
+const DATA_URL = 'https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec';
 // Fronta videí k rozboru (Google skript). Klíč jen brání náhodnému spamu.
-const QUEUE_URL = 'https://script.google.com/macros/s/AKfycbybgaePyH33yUQeYr6QNLFCUHwvN_xjBJOThXUO8X-c82FJKuakmgceNYOp6Kd8nESK9w/exec';
+const QUEUE_URL = 'https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec';
 const QUEUE_KEY = 'fronta-J5k1YIj4HkLz';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3831,6 +3831,184 @@ function toast(msg, ms = 2000) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+
+// Adaptér pro KOby Coach načtený uvnitř Coach Pro na stejné lokální adrese.
+if (parent !== window && typeof parent.saveMobileUnit === 'function') {
+  const isLocalHost = /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(parent.location.hostname);
+  const trainerMode = Boolean(parent.COACH_ONLINE_MODE) || new URLSearchParams(parent.location.search).has('trener') || (parent.location.protocol !== 'file:' && !isLocalHost);
+  const isHandball = entry => entry?.section !== 'school';
+  const embeddedStyle = document.createElement('style');
+  embeddedStyle.textContent = '#section-tabs { display: none !important; }';
+  document.head.append(embeddedStyle);
+  if (trainerMode) {
+    document.getElementById('nav-plan').lastChild.textContent = 'Přehled';
+    document.querySelector('#app header h1').textContent = 'Coach Pro';
+    if (isLocalHost) {
+      const originalLoadDrills = loadDrills;
+      loadDrills = async function () {
+        try {
+          const response = await fetch('/api/mobile-drills', {cache:'no-store'});
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          const data = await response.json();
+          if (!Array.isArray(data.drills) || !data.drills.length) throw new Error('Archiv je prázdný.');
+          setDrills(data, false);
+        } catch (error) {
+          console.warn('Místní archiv cvičení se nepodařilo načíst:', error);
+          return originalLoadDrills();
+        }
+      };
+    }
+  }
+  function refreshCoachVideos() {
+    allDrills = allDrills.filter(drill => !drill.coachVideo).concat(parent.mobileCategoryVideos());
+    drillById = Object.fromEntries(allDrills.map(drill => [drill.id, drill]));
+    refreshDrills(blocks);
+  }
+  const loadArchiveDrills = setDrills;
+  setDrills = function (data, fromCache) {
+    loadArchiveDrills({...data, drills:(data.drills || []).filter(isHandball)}, fromCache);
+    refreshCoachVideos();
+  };
+  const drawLibrary = renderLibrary;
+  renderLibrary = function () {
+    const storedLibrary = library, storedCloudPlans = cloudPlans;
+    library = storedLibrary.filter(isHandball);
+    cloudPlans = storedCloudPlans.filter(isHandball);
+    try { drawLibrary(); }
+    finally { [library, cloudPlans] = [storedLibrary, storedCloudPlans]; }
+  };
+  const openPlannerTraining = openTraining;
+  openTraining = function (id, asCopy, fromCloud) {
+    const source = fromCloud ? cloudPlans : library;
+    const entry = source.find(plan => plan.id === id) || library.find(plan => plan.id === id) || cloudPlans.find(plan => plan.id === id);
+    if (isHandball(entry)) return openPlannerTraining(id, asCopy, fromCloud);
+  };
+  const drawQueueForm = renderQueueForm;
+  renderQueueForm = function () {
+    queueState.section = 'handball';
+    drawQueueForm();
+    document.querySelector('#q-section option[value="school"]')?.remove();
+  };
+  const drawQueueList = renderQueueList;
+  renderQueueList = function () {
+    const storedList = queueState.list;
+    if (Array.isArray(storedList)) queueState.list = storedList.filter(isHandball);
+    try { drawQueueList(); }
+    finally { queueState.list = storedList; }
+  };
+  const originalSearch = searchDrills;
+  searchDrills = function (query, block) {
+    const results = originalSearch(query, block);
+    return filterOf(block.id).coachVideos ? results.filter(drill => drill.coachVideo) : results;
+  };
+  window.openCoachVideos = function () {
+    openArchive('');
+    filterState[ARCH].coachVideos = true;
+    searchState[ARCH] = '';
+    renderSheet();
+  };
+  window.addSavedCoachVideo = function (id) {
+    refreshCoachVideos();
+    addFromArchive('coach-video:' + id);
+  };
+  const originalLink = videoLink;
+  videoLink = drill => drill?.coachVideo ? (/^https?:\/\//i.test(drill.videoUrl) ? drill.videoUrl : '') : originalLink(drill);
+  const originalVideoButton = videoButton;
+  videoButton = function (drill) {
+    if (drill.coachVideo && !videoLink(drill)) return '';
+    if (drill.coachVideo && !/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)(?:\/|$)/i.test(drill.videoUrl)) {
+      return `<a class="btn btn-video" href="${esc(drill.videoUrl)}" target="_blank" rel="noopener">Otevřít video · ${esc(drill.seminarPresenter)}</a>`;
+    }
+    return originalVideoButton(drill);
+  };
+  const originalTrainingBar = trainingBar;
+  trainingBar = function () {
+    const template = document.createElement('template');
+    template.innerHTML = originalTrainingBar();
+    template.content.querySelector('.training-name')?.setAttribute('aria-label', 'Název tréninku');
+    template.content.querySelector('input[type=date]')?.setAttribute('aria-label', 'Datum tréninku');
+    template.content.querySelector('input[type=time]')?.setAttribute('aria-label', 'Začátek tréninku');
+    template.content.querySelector('.training-focus')?.setAttribute('aria-label', 'Zaměření tréninku');
+    const saveButton = template.content.querySelector('button[onclick^="saveTraining"]');
+    const calendarButton = document.createElement('button');
+    calendarButton.className = 'btn btn-blue';
+    calendarButton.textContent = 'Uložit do kalendáře Coach Pro';
+    calendarButton.setAttribute('onclick', 'saveToCoachCalendar()');
+    if (saveButton) {
+      saveButton.textContent = 'Uložit do knihovny a na Disk';
+      saveButton.className = 'btn btn-surface btn-sm';
+      saveButton.before(calendarButton);
+    } else template.content.append(calendarButton);
+    if (section === 'handball') {
+      const links = document.createElement('div');
+      links.className = 'training-actions';
+      links.innerHTML = '<button class="btn btn-surface" onclick="openCoachVideos()">Uložená videa ze sítí</button><button class="btn btn-surface" onclick="parent.newVideoForm(true)">Přidat video z odkazu</button>';
+      (template.content.querySelector('.training-bar') || template.content).append(links);
+    }
+    return template.innerHTML;
+  };
+  const mobileTab = setTab;
+  setTab = function (tabName) {
+    if (tabName === 'plan') parent.location.hash = 'plan';
+    else mobileTab(tabName);
+  };
+
+  window.saveToCoachCalendar = async function () {
+    if (!meta.date) {
+      toast('Vyberte datum tréninku.');
+      document.querySelector('.training-bar input[type=date]')?.focus();
+      return;
+    }
+    try {
+      await saveTraining(true);
+      const entry = library.find(plan => plan.id === meta.libId);
+      const exercises = blocks.flatMap(block => {
+        const part = guessPart(block.name);
+        const phase = part === 'warmup' ? 'warm' : part === 'cooldown' ? 'end' : 'main';
+        return block.items.map(({drill, duration}) => ({
+          phase, sourceId:drill.id, name:drill.title, cat:drill.category,
+          minutes:duration, aids:drill.equipment || [],
+          description:[drill.objective, drill.organization].filter(Boolean).join('\n'),
+          video:videoLink(drill)
+        }));
+      });
+      parent.saveMobileUnit({...entry, minutes:planMinutes(blocks)}, exercises);
+    } catch (error) {
+      toast('Trénink se do kalendáře neuložil. ' + error.message);
+    }
+  };
+
+  // Inicializace plánovače obnovuje knihovnu a koncept v prvním časovači.
+  setTimeout(() => {
+    const activePlan = library.find(plan => plan.id === meta.libId) || cloudPlans.find(plan => plan.id === meta.libId);
+    const schoolDraft = !isHandball(activePlan) || blocks.some(block => block.items.some(item => !isHandball(item.drill)));
+    if (schoolDraft || (section === 'school' && !activePlan && blocks.length)) {
+      section = 'school';
+      if (!meta.libId && blocks.length) saveTraining(true);
+      newTraining();
+    }
+    if (section !== 'handball') {
+      section = 'handball';
+      lsSet(SECTION_KEY, section);
+    }
+    refreshCoachVideos();
+    const request = parent.takeMobileRequest();
+    if (request?.entry) {
+      const entry = request.entry;
+      if (!library.some(plan => plan.id === entry.id)) library.unshift(entry);
+      openTraining(entry.id, false, false);
+    } else if (request?.date) {
+      if (!(request.resume && !meta.libId && meta.date === request.date)) newTraining();
+      if (meta.date !== request.date) updateMeta('date', request.date);
+    } else if (trainerMode && !meta.date && !meta.dirty) {
+      updateMeta('date', todayStr());
+    }
+    setTab('trenink');
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('content').style.display = 'block';
+  }, 0);
 }
 
 </script>
