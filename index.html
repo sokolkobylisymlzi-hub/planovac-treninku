@@ -598,6 +598,7 @@ body:has(.match-live) main{padding-bottom:4px}
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Coach Pro">
   <script>window.COACH_ONLINE_MODE = true;</script>
+  <script>if('serviceWorker' in navigator && location.port !== '3060'){window.addEventListener('load',function(){navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(function(){});});}</script>
 </head>
 <body>
 <header class="top">

@@ -780,6 +780,8 @@
       <small>Odkaz se uloží do fronty a zpracuje se v PC aplikaci</small></button>
     <button class="menu-item" onclick="reloadDrills()">🔄 Načíst nejnovější cvičení
       <small>Stáhne aktuální archiv z Google Drive</small></button>
+    <button class="menu-item" onclick="refreshAppAndDrills()">📲 Obnovit aplikaci a stáhnout nová cvičení
+      <small id="app-version-info">Verze 2026-12-25.2 · kontroluji offline režim…</small></button>
     <input type="file" id="restore-file" accept=".json,application/json" style="display:none" onchange="restoreMyData(this)" />
    </div>
   </div>
@@ -825,6 +827,213 @@ const CACHE_KEY   = 'mobile_drills_cache_v1';
 const LIB_KEY         = 'mobile_library_v1';      // uložené tréninky v telefonu
 const META_KEY        = 'mobile_current_meta_v1'; // název/datum rozpracovaného tréninku
 const CLOUD_PLANS_KEY = 'mobile_cloud_plans_v1';  // mezipaměť sdílených plánů na Disku
+const APP_VERSION     = '2026-12-25.2';
+const IDB_NAME        = 'koby_coach_idb_v1';
+const IDB_STORE       = 'kv';
+const FILTER_FACET_KEYS = ['focus', 'activities', 'topics', 'posts', 'groups', 'form', 'zone', 'u13'];
+const U13_FALLBACK_DEF = {
+  key: 'u13',
+  label: 'Pro U13',
+  multi: false,
+  options: [
+    { id: 'yes', label: 'Hodí se', short: 'Hodí se' },
+    { id: 'adapt', label: 'Upravit', short: 'Upravit' },
+    { id: 'older', label: 'Spíš pro starší', short: 'Spíš pro starší' }
+  ]
+};
+const U13_LABELS = { yes: 'Hodí se', adapt: 'Upravit', older: 'Spíš pro starší' };
+let swReg = null;
+let idbAvailable = null;
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) {
+        idbAvailable = false;
+        return reject(new Error('IndexedDB nedostupné'));
+      }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = () => { idbAvailable = true; resolve(req.result); };
+      req.onerror = () => reject(req.error || new Error('Chyba IndexedDB'));
+    } catch (e) {
+      idbAvailable = false;
+      reject(e);
+    }
+  });
+}
+
+async function idbGet(key) {
+  let db = null;
+  try {
+    db = await idbOpen();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result === undefined ? null : req.result);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (_) {
+    return null;
+  } finally {
+    try { if (db) db.close(); } catch (_) {}
+  }
+}
+
+async function idbSet(key, val) {
+  let db = null;
+  try {
+    db = await idbOpen();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const req = tx.objectStore(IDB_STORE).put(val, key);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (_) {
+    return false;
+  } finally {
+    try { if (db) db.close(); } catch (_) {}
+  }
+}
+
+async function idbDel(key) {
+  let db = null;
+  try {
+    db = await idbOpen();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const req = tx.objectStore(IDB_STORE).delete(key);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (_) {
+    return false;
+  } finally {
+    try { if (db) db.close(); } catch (_) {}
+  }
+}
+
+window.removeCachedDrill = async function (drillId) {
+  try {
+    const cached = await idbGet(CACHE_KEY);
+    if (cached && Array.isArray(cached.drills)) {
+      cached.drills = cached.drills.filter(d => d.id !== drillId);
+      cached.total = cached.drills.length;
+      await idbSet(CACHE_KEY, cached);
+    }
+  } catch (_) {}
+  try {
+    const lsCached = JSON.parse(lsGet(CACHE_KEY) || 'null');
+    if (lsCached && Array.isArray(lsCached.drills)) {
+      lsCached.drills = lsCached.drills.filter(d => d.id !== drillId);
+      lsCached.total = lsCached.drills.length;
+      lsSet(CACHE_KEY, JSON.stringify(lsCached));
+    }
+  } catch (_) {}
+};
+
+function isQuotaError(e) {
+  if (!e) return false;
+  return e.name === 'QuotaExceededError'
+    || e.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    || e.code === 22
+    || e.code === 1014
+    || /quota/i.test(String(e.message || ''));
+}
+
+function slimDrillForStorage(d) {
+  if (!d || typeof d !== 'object') return d;
+  if (!d.id) return d;
+  const copy = { ...d };
+  delete copy.boardPhases;
+  delete copy.diagramData;
+  return copy;
+}
+
+function slimBlocksForStorage(bl) {
+  return (Array.isArray(bl) ? bl : []).map(b => ({
+    ...b,
+    items: (Array.isArray(b.items) ? b.items : []).map(it => ({
+      ...it,
+      drill: slimDrillForStorage(it.drill)
+    }))
+  }));
+}
+
+function slimPlansForStorage(list) {
+  return (Array.isArray(list) ? list : []).map(p => ({
+    ...p,
+    blocks: slimBlocksForStorage(p.blocks)
+  }));
+}
+
+function mergePlansById(primary, secondary) {
+  const map = new Map();
+  (Array.isArray(secondary) ? secondary : []).forEach(p => { if (p && p.id) map.set(p.id, p); });
+  (Array.isArray(primary) ? primary : []).forEach(p => {
+    if (!p || !p.id) return;
+    const prev = map.get(p.id);
+    if (!prev || (Number(p.savedAt || p.updatedAt) || 0) >= (Number(prev.savedAt || prev.updatedAt) || 0)) {
+      map.set(p.id, p);
+    }
+  });
+  return [...map.values()].sort((a, b) => (Number(b.savedAt || b.updatedAt) || 0) - (Number(a.savedAt || a.updatedAt) || 0));
+}
+
+function updateAppVersionInfo() {
+  const el = document.getElementById('app-version-info');
+  if (!el) return;
+  const storeTxt = idbAvailable === false ? 'localStorage' : 'IndexedDB';
+  const swTxt = swReg && (swReg.active || swReg.waiting) ? 'Offline připraven' : (navigator.onLine === false ? 'Offline' : 'Připravuji offline…');
+  el.textContent = `Verze ${APP_VERSION} · ${storeTxt} · ${swTxt}`;
+}
+
+async function registerOfflineSW() {
+  try {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (typeof location !== 'undefined' && location.port === '3060') return;
+    swReg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    updateAppVersionInfo();
+    swReg.addEventListener('updatefound', () => {
+      const nw = swReg.installing;
+      if (!nw) return;
+      nw.addEventListener('statechange', () => {
+        if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+          toast('📲 Je dostupná nová verze aplikace (Menu ☰ → Obnovit aplikaci)', 4500);
+        }
+        updateAppVersionInfo();
+      });
+    });
+  } catch (_) {}
+}
+
+async function refreshAppAndDrills() {
+  closeMenu();
+  toast('Obnovuji aplikaci a stahuji nejnovější cvičení…', 3000);
+  let reloaded = false;
+  try {
+    if (swReg) {
+      await swReg.update();
+      if (swReg.waiting) {
+        swReg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        reloaded = true;
+      }
+    }
+  } catch (_) {}
+  await loadDrills();
+  await loadCloudPlans(true);
+  render();
+  updateAppVersionInfo();
+  if (reloaded && navigator.onLine !== false) {
+    setTimeout(() => location.reload(), 400);
+    return;
+  }
+  toast(dataInfo && !dataInfo.fromCache ? `✓ Aplikace i cvičení aktuální (v${APP_VERSION})` : '⚠️ Jsem offline, používám uložená data', 3000);
+}
 
 let library = [];   // [{ id, name, date, blocks, savedAt }]
 let cloudPlans = []; // [{ id, name, title, date, section, ageCategory, blocks, savedAt, updatedAt }]
@@ -842,7 +1051,22 @@ let wakeLock = null;
 function lsGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
 function lsSet(k, v) {
   try { localStorage.setItem(k, v); return true; }
-  catch (_) { toast('⚠️ Nepodařilo se uložit do telefonu'); return false; }
+  catch (e) {
+    // Pokud v localStorage ještě zbyla velká stará kopie archivu, uvolníme ji a zkusíme znovu
+    if (k !== CACHE_KEY && typeof allDrills !== 'undefined' && allDrills.length > 0 && lsGet(CACHE_KEY)) {
+      try {
+        localStorage.removeItem(CACHE_KEY);
+        localStorage.setItem(k, v);
+        return true;
+      } catch (e2) { e = e2; }
+    }
+    if (isQuotaError(e)) {
+      toast('⚠️ Úložiště v telefonu je plné. Smažte starší nepotřebné tréninky nebo si stáhněte zálohu v menu ☰.', 5000);
+    } else {
+      toast('⚠️ Nepodařilo se uložit do telefonu');
+    }
+    return false;
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -857,15 +1081,39 @@ setTimeout(async function init() {
   loadLibrary();
   loadRules();
   updateSectionTabs();
+  try { navigator.storage?.persist?.().catch(() => {}); } catch (_) {}
+  registerOfflineSW();
   const show = () => {
     document.getElementById('loading').style.display = 'none';
     document.getElementById('content').style.display = 'block';
     updateNav();
     render();
   };
-  // Hned ukázat naposledy stažená cvičení, nová se donačtou na pozadí
-  let cached = null;
-  try { cached = JSON.parse(lsGet(CACHE_KEY) || 'null'); } catch (_) {}
+  // Hned ukázat naposledy stažená cvičení (přednostně z IndexedDB, bezpečná migrace z localStorage)
+  let cached = await idbGet(CACHE_KEY);
+  if (!cached || !Array.isArray(cached.drills) || !cached.drills.length) {
+    let lsCached = null;
+    try { lsCached = JSON.parse(lsGet(CACHE_KEY) || 'null'); } catch (_) {}
+    if (lsCached && Array.isArray(lsCached.drills) && lsCached.drills.length) {
+      cached = lsCached;
+      const saved = await idbSet(CACHE_KEY, cached);
+      if (saved) {
+        const check = await idbGet(CACHE_KEY);
+        if (check && Array.isArray(check.drills) && check.drills.length === cached.drills.length) {
+          try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
+        }
+      }
+    }
+  }
+  // Doplnit případné tréninky zrcadlené v IndexedDB
+  const [idbLib, idbCloud] = await Promise.all([idbGet(LIB_KEY), idbGet(CLOUD_PLANS_KEY)]);
+  if (Array.isArray(idbLib) && idbLib.length) {
+    library = mergePlansById(library, cleanLibrary(idbLib));
+    try { lsSet(LIB_KEY, JSON.stringify(slimPlansForStorage(library))); } catch (_) {}
+  }
+  if (Array.isArray(idbCloud) && idbCloud.length) {
+    cloudPlans = mergePlansById(cloudPlans, idbCloud.map(normalizeSharedPlan).filter(Boolean));
+  }
   if (cached && Array.isArray(cached.drills) && cached.drills.length) {
     setDrills(cached, true);
     document.getElementById('header-sub').textContent += ' · aktualizuji…';
@@ -873,6 +1121,7 @@ setTimeout(async function init() {
   }
   await loadDrills();
   loadCloudPlans(true);
+  updateAppVersionInfo();
   show();
 }, 0);
 
@@ -884,11 +1133,21 @@ async function loadDrills() {
     const data = await res.json();
     if (!Array.isArray(data.drills)) throw new Error(data.error || 'Neplatná data');
     setDrills(data, false);
-    lsSet(CACHE_KEY, JSON.stringify(data));
+    const savedIdb = await idbSet(CACHE_KEY, data);
+    if (savedIdb) {
+      const check = await idbGet(CACHE_KEY);
+      if (check && Array.isArray(check.drills) && check.drills.length === data.drills.length) {
+        try { localStorage.removeItem(CACHE_KEY); } catch (_) {}
+      }
+    } else {
+      lsSet(CACHE_KEY, JSON.stringify(data));
+    }
   } catch (e) {
     console.warn('Nelze stáhnout cvičení:', e);
-    let cached = null;
-    try { cached = JSON.parse(lsGet(CACHE_KEY) || 'null'); } catch (_) {}
+    let cached = await idbGet(CACHE_KEY);
+    if (!cached || !Array.isArray(cached.drills)) {
+      try { cached = JSON.parse(lsGet(CACHE_KEY) || 'null'); } catch (_) {}
+    }
     if (cached && Array.isArray(cached.drills)) {
       setDrills(cached, true);
     } else {
@@ -897,9 +1156,35 @@ async function loadDrills() {
   }
 }
 
+function classifyDrillU13(d) {
+  const v = d && d.facets ? d.facets.u13 : '';
+  if (v === 'yes' || v === 'adapt' || v === 'older') return v;
+  if (Array.isArray(d && d.tags) && d.tags.includes('U13')) return 'yes';
+  const f = (d && d.facets) || {};
+  const acts = Array.isArray(f.activities) ? f.activities : [];
+  const txt = normalize([d && d.title, d && d.category, d && d.objective, d && d.organization, d && d.seminarTitle].join(' '));
+  if (/\bu8\b|\bu9\b|\bu10\b|\bu11\b|\bu12\b|\bu13\b|mini\s*hazen|mladez|deti|detske|zaci|mladsi/.test(txt)) return 'yes';
+  if (/\bu17\b|\bu19\b|dospel|elite|profi|7v6|7:6|6v5|6:5|5:1|3:2:1|0:6|6:0|plyometr|izometr|maximalni sil|kontakt\w* obran/.test(txt)
+    || acts.includes('powerplay') || acts.includes('def_system')) return 'older';
+  if (acts.includes('combo') || f.groups === 'large' || /taktik|kriz|2\.\s*vln|druha vlna|clon|prebirani|blokovan/.test(txt)) return 'adapt';
+  return 'yes';
+}
+
+function ensureMobileFacets(data) {
+  const defs = Array.isArray(data && data.facetDefs) ? data.facetDefs.map(x => ({ ...x, options: [...(x.options || [])] })) : [];
+  if (!defs.some(x => x.key === 'u13')) defs.push(U13_FALLBACK_DEF);
+  const drills = (Array.isArray(data && data.drills) ? data.drills : []).map(d => {
+    if (!d || typeof d !== 'object') return d;
+    if (d.facets && (d.facets.u13 === 'yes' || d.facets.u13 === 'adapt' || d.facets.u13 === 'older')) return d;
+    return { ...d, facets: { ...(d.facets || {}), u13: classifyDrillU13(d) } };
+  });
+  return { defs, drills };
+}
+
 function setDrills(data, fromCache) {
-  allDrills = data.drills || [];
-  facetDefs = Array.isArray(data.facetDefs) ? data.facetDefs : [];
+  const ensured = ensureMobileFacets(data);
+  allDrills = ensured.drills;
+  facetDefs = ensured.defs;
   drillById = {};
   allDrills.forEach(d => { drillById[d.id] = d; });
   dataInfo = { updatedAt: data.updatedAt || data.exportedAt, total: allDrills.length, fromCache };
@@ -945,7 +1230,7 @@ function updateSectionTabs() {
 // Uložení plánu a značek (jen v tomto telefonu)
 // ═══════════════════════════════════════════════════════════════════════════
 function savePlan(markDirty = true) {
-  lsSet(STORAGE_KEY, JSON.stringify(blocks));
+  lsSet(STORAGE_KEY, JSON.stringify(slimBlocksForStorage(blocks)));
   if (markDirty && !meta.dirty) { meta.dirty = true; saveMeta(); updateSaveState(); }
 }
 
@@ -985,8 +1270,15 @@ function loadLibrary() {
     meta.libId = null;
   }
 }
-function saveLibrary() { usageCache = null; lsSet(LIB_KEY, JSON.stringify(library)); }
-function saveCloudPlansCache() { lsSet(CLOUD_PLANS_KEY, JSON.stringify(cloudPlans)); }
+function saveLibrary() {
+  usageCache = null;
+  lsSet(LIB_KEY, JSON.stringify(slimPlansForStorage(library)));
+  idbSet(LIB_KEY, library).catch(() => {});
+}
+function saveCloudPlansCache() {
+  lsSet(CLOUD_PLANS_KEY, JSON.stringify(slimPlansForStorage(cloudPlans)));
+  idbSet(CLOUD_PLANS_KEY, cloudPlans).catch(() => {});
+}
 function saveMeta() { lsSet(META_KEY, JSON.stringify(meta)); }
 
 // Sdílený trénink může uložit kdokoli, kdo zná odkaz na aplikaci, a záloha může přijít v souboru od
@@ -1090,10 +1382,11 @@ function toCloudPlanPayload(entry) {
     name: b.name || 'Blok',
     plannedMinutes: Number(b.plannedMinutes) || 15,
     items: (Array.isArray(b.items) ? b.items : []).map(it => {
-      const dur = Number(it.duration ?? it.customDuration ?? it.drill?.durationMinutes) || 10;
+      const fullDrill = (it.drill && drillById[it.drill.id]) || it.drill;
+      const dur = Number(it.duration ?? it.customDuration ?? fullDrill?.durationMinutes) || 10;
       const notes = String(it.notes ?? it.customNotes ?? '');
       return {
-        drill: it.drill,
+        drill: fullDrill,
         duration: dur,
         customDuration: dur,
         notes,
@@ -1630,7 +1923,7 @@ function normalize(t) {
   return String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 }
 
-const EMPTY_FILTER = () => ({ fav: false, tag: null, part: '', topics: [], posts: [], form: [], zone: [], u13: [], dur: [], players: 0, noEquip: [] });
+const EMPTY_FILTER = () => ({ fav: false, tag: null, part: '', focus: [], activities: [], topics: [], posts: [], groups: [], form: [], zone: [], u13: [], dur: [], players: 0, noEquip: [] });
 const ARCH = '__arch';
 function getBlk(id) {
   if (id === ARCH) return { id: ARCH, name: 'Archiv cvičení', plannedMinutes: 0, items: blocks.flatMap(b => b.items) };
@@ -1649,7 +1942,7 @@ function toggleFilterFacet(blockId, key, id) {
 function clearFilters(blockId) { filterState[blockId] = { ...EMPTY_FILTER(), part: filterOf(blockId).part }; render(); }
 function toggleMoreFilters() { moreFilters = !moreFilters; render(); }
 function extraFilterCount(f) {
-  return (f.fav ? 1 : 0) + (f.tag ? 1 : 0) + (f.players ? 1 : 0) + ['topics','posts','form','zone','u13','dur','noEquip'].reduce((n, k) => n + (f[k] || []).length, 0);
+  return (f.fav ? 1 : 0) + (f.tag ? 1 : 0) + (f.players ? 1 : 0) + [...FILTER_FACET_KEYS, 'dur', 'noEquip'].reduce((n, k) => n + (f[k] || []).length, 0);
 }
 // Výchozí filtr výběru: pomůcky, které trenér v Nastavení označil jako „nemáme“, rovnou vyřadit
 function startFilter(part) { return { ...EMPTY_FILTER(), part: part || '', noEquip: [...(rules.missingEquip || [])] }; }
@@ -1692,26 +1985,39 @@ function durOk(d, ids) {
   return DUR_OPTS.some(o => ids.includes(o.id) && min >= o.min && min <= o.max);
 }
 
-function facetDefOf(key) { return facetDefs.find(d => d.key === key); }
+function facetDefOf(key) {
+  if (key === 'u13') return facetDefs.find(d => d.key === 'u13') || U13_FALLBACK_DEF;
+  return facetDefs.find(d => d.key === key);
+}
 function facetVals(d, key) {
   const v = d && d.facets ? d.facets[key] : null;
   return Array.isArray(v) ? v : (v ? [v] : []);
 }
 function facetLbl(key, id, short) {
+  if (key === 'u13' && U13_LABELS[id]) return U13_LABELS[id];
   const def = facetDefOf(key);
   const o = def && def.options.find(x => x.id === id);
   return o ? (short && o.short) || o.label : id;
+}
+function drillGroup(d) {
+  return facetVals(d, 'groups')[0] || facetVals(d, 'form')[0] || '';
+}
+function groupOptions() {
+  const def = facetDefOf('groups') || facetDefOf('form');
+  return def ? def.options : [];
 }
 function sectionHasFacets() { return facetDefs.length && allDrills.some(d => d.section === section && d.facets && d.facets.part); }
 
 // Předvolba části tréninku podle názvu bloku (Rozcvička, Hlavní část, Hra…)
 function guessPart(name) {
   const n = normalize(name);
+  const partDef = facetDefOf('part');
+  const hasPart = id => !partDef || partDef.options.some(o => o.id === id);
   if (/rozcv|zahr|zahrat|warm/.test(n)) return 'warmup';
-  if (/prupr|techn/.test(n)) return 'technique';
+  if (/prupr|techn/.test(n)) return hasPart('technique') ? 'technique' : 'main';
   if (/hlavn/.test(n)) return 'main';
   if (/\bhra\b|\bhry\b|\bhru\b|zapas/.test(n)) return 'game';
-  if (/kondi/.test(n)) return 'fitness';
+  if (/kondi/.test(n)) return hasPart('fitness') ? 'fitness' : 'main';
   if (/zaver|protaz|uklid/.test(n)) return 'cooldown';
   return '';
 }
@@ -1749,11 +2055,12 @@ function searchDrills(query, block) {
     if (f.fav && !m.fav) return false;
     if (f.tag && !(m.tags || []).includes(f.tag)) return false;
     if (f.part && !facetVals(d, 'part').includes(f.part)) return false;
-    for (const k of ['topics', 'posts', 'form', 'zone', 'u13']) {
+    for (const k of FILTER_FACET_KEYS) {
       const want = f[k] || [];
+      if (!want.length) continue;
       const has = facetVals(d, k);
       // „Všechny posty“ se hodí pro kterýkoli post
-      if (want.length && !want.some(w => has.includes(w) || (k === 'posts' && has.includes('all')))) return false;
+      if (!want.some(w => has.includes(w) || (k === 'posts' && has.includes('all')))) return false;
     }
     if ((f.dur || []).length && !durOk(d, f.dur)) return false;
     if (f.players && drillMinPlayers(d) > f.players) return false;
@@ -2618,9 +2925,12 @@ function facetLine(d) {
   if (!d.facets) return '';
   const parts = [];
   facetVals(d, 'part').forEach(v => parts.push(`<span class="fchip part">${esc(facetLbl('part', v, true))}</span>`));
-  facetVals(d, 'topics').forEach(v => parts.push(`<span class="fchip">${esc(facetLbl('topics', v, true))}</span>`));
+  facetVals(d, 'focus').forEach(v => parts.push(`<span class="fchip">${esc(facetLbl('focus', v, true))}</span>`));
+  const actKey = facetVals(d, 'activities').length ? 'activities' : 'topics';
+  facetVals(d, actKey).forEach(v => parts.push(`<span class="fchip">${esc(facetLbl(actKey, v, true))}</span>`));
   facetVals(d, 'posts').forEach(v => parts.push(`<span class="fchip post">${esc(facetLbl('posts', v, true))}</span>`));
-  facetVals(d, 'form').forEach(v => parts.push(`<span class="fchip form">${esc(facetLbl('form', v, true))}</span>`));
+  const grpKey = facetVals(d, 'groups').length ? 'groups' : 'form';
+  facetVals(d, grpKey).forEach(v => parts.push(`<span class="fchip form">${esc(facetLbl(grpKey, v, true))}</span>`));
   facetVals(d, 'u13').forEach(v => { if (v !== 'yes') parts.push(`<span class="fchip u13">U13: ${esc(facetLbl('u13', v))}</span>`); });
   return parts.length ? `<div class="fchips">${parts.join('')}</div>` : '';
 }
@@ -2659,8 +2969,8 @@ function renderPickParts() {
   if (moreFilters) {
     c += `<div class="more-filters">`;
     if (facetsOn) {
-      ['topics', 'posts', 'form', 'zone', 'u13'].forEach(k => {
-        const def = facetDefOf(k); if (!def) return;
+      FILTER_FACET_KEYS.forEach(k => {
+        const def = facetDefOf(k); if (!def || !def.options || !def.options.length) return;
         c += `<div class="mf-label">${esc(def.label)}</div><div class="chips" style="margin-top:0">`;
         def.options.forEach(o => {
           const on = (f[k] || []).includes(o.id);
@@ -2767,6 +3077,7 @@ function openMenu() {
     : 'Zatím žádný uložený trénink';
   document.getElementById('menu-info').textContent =
     `${favs} oblíbených · ${tagged} cvičení se štítky · ${hiddenCount()} skrytých · archiv z ${date}${dataInfo && dataInfo.fromCache ? ' (offline)' : ''}`;
+  updateAppVersionInfo();
   document.getElementById('menu-overlay').classList.add('show');
 }
 function closeMenu() { document.getElementById('menu-overlay').classList.remove('show'); }
@@ -3312,13 +3623,13 @@ const TOPIC_MODES = [
   { id: 'fixed', label: 'Vybraná témata' }
 ];
 const DOW_SHORT = ['Ne', 'Po', 'Út', 'St', 'Čt', 'Pá', 'So'];
-const FORM_RANK = { individual: 0, pairs: 1, small: 2, team: 3 };
+const FORM_RANK = { individual: 0, pairs: 1, triples: 2, small_4_6: 3, small: 3, large: 4, team: 4 };
 const PART_RANK = { warmup: 0, technique: 1, fitness: 1, main: 2, game: 3, cooldown: 4 };
 // Fáze nácviku: izolovaně → s odporem v malých skupinách → herní forma
 const STAGES = [
-  { share: 0.35, ok: d => ['individual', 'pairs'].includes(facetVals(d, 'form')[0]) },
-  { share: 0.35, ok: d => facetVals(d, 'form')[0] === 'small' },
-  { share: 0.30, ok: d => facetVals(d, 'form')[0] === 'team' || facetVals(d, 'part').includes('game') }
+  { share: 0.35, ok: d => ['individual', 'pairs', 'triples'].includes(drillGroup(d)) },
+  { share: 0.35, ok: d => ['small_4_6', 'small'].includes(drillGroup(d)) },
+  { share: 0.30, ok: d => ['large', 'team'].includes(drillGroup(d)) || facetVals(d, 'part').includes('game') }
 ];
 
 function tb(name, minutes, parts, topic, topics, prog, forms) { return { name, minutes, parts, topic, topics: topics || [], prog: !!prog, forms: forms || [] }; }
@@ -3326,19 +3637,19 @@ function defaultTemplates() {
   return [
     { id: 'new', name: 'Nová látka + hra', blocks: [
       tb('Rozcvička', 30, ['warmup'], 'any'),
-      tb('Hlavní část – nácvik', 50, ['technique', 'main'], 'theme', [], true),
+      tb('Hlavní část – nácvik', 50, ['main'], 'theme', [], true),
       tb('Hry', 10, ['game'], 'theme')
     ] },
     { id: 'versatile', name: 'Všestrannost a technika', blocks: [
       tb('Rozcvička', 15, ['warmup'], 'any'),
-      tb('Stanoviště – obratnost a kondice', 20, ['fitness', 'warmup', 'technique'], 'fixed', ['coordination']),
-      tb('Stanoviště – míčová technika', 20, ['technique'], 'fixed', ['passing', '1v1']),
-      tb('Hlavní část', 25, ['technique', 'main'], 'theme', [], true),
+      tb('Stanoviště – obratnost a kondice', 20, ['warmup', 'main'], 'fixed', ['focus:fitness']),
+      tb('Stanoviště – míčová technika', 20, ['main'], 'fixed', ['passing', '1v1', 'dribbling'], false, ['individual', 'pairs', 'triples']),
+      tb('Hlavní část', 25, ['main'], 'theme', [], true),
       tb('Závěr', 10, ['game', 'cooldown'], 'any')
     ] },
     { id: 'repeat', name: 'Opakování ve hře', blocks: [
-      tb('Rozcvička – rychlý útok', 20, ['warmup', 'technique', 'main'], 'fixed', ['fastbreak']),
-      tb('Hlavní část – téma v herní variantě', 45, ['main', 'game'], 'last', [], true, ['small', 'team']),
+      tb('Rozcvička – rychlý útok', 20, ['warmup', 'main'], 'fixed', ['fastbreak']),
+      tb('Hlavní část – téma v herní variantě', 45, ['main', 'game'], 'last', [], true, ['small_4_6', 'large']),
       tb('Závěr – hra', 25, ['game'], 'any')
     ] }
   ];
@@ -3355,10 +3666,31 @@ function defaultRules() {
     templates: defaultTemplates()
   };
 }
+function normalizeRuleTopicId(id) {
+  if (id === 'coordination' || id === 'part:fitness') return 'focus:fitness';
+  if (id === 'defense') return 'focus:defense';
+  return id;
+}
+function migrateTemplateBlock(b) {
+  if (!b || typeof b !== 'object') return b;
+  const partMap = { technique: 'main', fitness: 'main' };
+  const formMap = { small: 'small_4_6', team: 'large' };
+  const parts = [...new Set((Array.isArray(b.parts) ? b.parts : ['main']).map(p => partMap[p] || p))];
+  const topics = [...new Set((Array.isArray(b.topics) ? b.topics : []).map(normalizeRuleTopicId))];
+  const forms = [...new Set((Array.isArray(b.forms) ? b.forms : []).map(f => formMap[f] || f))];
+  return { ...b, parts: parts.length ? parts : ['main'], topics, forms };
+}
 function mergeRules(r) {
   const base = defaultRules();
   const out = { ...base, ...(r || {}) };
-  if (!Array.isArray(out.templates) || !out.templates.length) out.templates = base.templates;
+  if (!Array.isArray(out.templates) || !out.templates.length) {
+    out.templates = base.templates;
+  } else {
+    out.templates = out.templates.map(t => ({
+      ...t,
+      blocks: Array.isArray(t.blocks) ? t.blocks.map(migrateTemplateBlock) : base.templates[0].blocks
+    }));
+  }
   if (!Array.isArray(out.days)) out.days = [];
   if (!Array.isArray(out.fit) || !out.fit.length) out.fit = base.fit;
   if (!Array.isArray(out.missingEquip)) out.missingEquip = [];
@@ -3369,18 +3701,53 @@ function loadRules() { try { rules = mergeRules(JSON.parse(lsGet(RULES_KEY) || '
 function saveRules() { lsSet(RULES_KEY, JSON.stringify(rules)); }
 function tplById(id) { return rules.templates.find(t => t.id === id) || rules.templates[0]; }
 
-// ── Téma: pozná se i z ručně psaného zaměření („rychlý útok“ → Rychlý útok) ──
-function topicOptions() { const d = facetDefOf('topics'); return d ? d.options : []; }
+// ── Téma: sjednocení activities + focus (s podporou starších ID) ──
+function topicOptions() {
+  const actDef = facetDefOf('activities');
+  const focDef = facetDefOf('focus');
+  if (actDef && Array.isArray(actDef.options) && actDef.options.length) {
+    const out = actDef.options.map(o => ({ id: o.id, label: o.label, short: o.short || o.label }));
+    if (focDef && Array.isArray(focDef.options)) {
+      focDef.options.forEach(o => out.push({ id: 'focus:' + o.id, label: o.label, short: o.short || o.label }));
+    }
+    return out;
+  }
+  const legacy = facetDefOf('topics');
+  return legacy ? legacy.options : [];
+}
+function drillMatchesTheme(d, themeId) {
+  const id = normalizeRuleTopicId(themeId);
+  if (id.startsWith('focus:')) {
+    const fk = id.slice(6);
+    return facetVals(d, 'focus').includes(fk) || (fk === 'fitness' && facetVals(d, 'part').includes('fitness'));
+  }
+  return facetVals(d, 'activities').includes(id) || facetVals(d, 'topics').includes(id);
+}
+function drillPrimaryThemeMatches(d, topics) {
+  const primaryAct = facetVals(d, 'activities')[0] || facetVals(d, 'topics')[0] || '';
+  const focusVals = facetVals(d, 'focus');
+  return topics.some(rawId => {
+    const id = normalizeRuleTopicId(rawId);
+    if (id.startsWith('focus:')) return focusVals.includes(id.slice(6));
+    return primaryAct === id;
+  });
+}
 function themesFromText(txt) {
   const n = normalize(txt);
   if (!n) return [];
   const out = topicOptions().filter(o => [o.label, o.short].filter(Boolean)
     .some(l => { const k = normalize(l).replace(/\s*\(.*\)\s*$/, ''); return k && n.includes(k); }))
     .map(o => o.id);
-  if (n.includes('kondic') && !out.includes('part:fitness')) out.push('part:fitness');
-  return out;
+  if (n.includes('kondic') && !out.includes('focus:fitness')) out.push('focus:fitness');
+  return [...new Set(out)];
 }
-function themeLbl(id) { return id === 'part:fitness' ? 'Kondice' : facetLbl('topics', id); }
+function themeLbl(id) {
+  const norm = normalizeRuleTopicId(id);
+  if (norm.startsWith('focus:')) return facetLbl('focus', norm.slice(6));
+  const actDef = facetDefOf('activities');
+  if (actDef && actDef.options.some(o => o.id === norm)) return facetLbl('activities', norm);
+  return facetLbl('topics', norm);
+}
 function themeFromText(txt) { return themesFromText(txt)[0] || ''; }
 function lastTheme(beforeDate) {
   const list = allPlans().filter(p => p.date && p.date < beforeDate && p.id !== meta.libId)
@@ -3395,6 +3762,8 @@ function fitsRules(d, players) {
   if (d.section !== section || markOf(d.id).hidden) return false;
   const u = facetVals(d, 'u13');
   if (u.length && !u.some(v => rules.fit.includes(v))) return false;
+  if (rules.category === 'U9' && drillGroup(d) === 'large'
+    && !facetVals(d, 'part').includes('game') && !facetVals(d, 'part').includes('warmup')) return false;
   if (players && drillMinPlayers(d) > players) return false;
   if (drillEquipGroups(d).some(g => (rules.missingEquip || []).includes(g))) return false;
   return true;
@@ -3403,22 +3772,32 @@ function resolveTopics(spec, ctx) {
   const th = Array.isArray(ctx.themes) ? ctx.themes : (ctx.theme ? [ctx.theme] : []);
   if (spec.topic === 'theme') return th;
   if (spec.topic === 'last') return ctx.lastTheme ? [ctx.lastTheme] : th;
-  if (spec.topic === 'fixed') return spec.topics || [];
+  if (spec.topic === 'fixed') return (spec.topics || []).map(normalizeRuleTopicId);
   return [];
 }
-// Pořadí kandidátů: nejdřív na téma, pak body za oblíbené / dlouho nepoužité.
+// Pořadí kandidátů: nejdřív na téma, pak body za věkovou přiměřenost, oblíbené / dlouho nepoužité.
 // Malá náhoda, aby „Vygenerovat znovu“ dalo jiný, ale pořád vhodný výběr.
 function rankDrills(spec, topics, ctx) {
-  const hasFit = topics.includes('part:fitness');
   const posts = ctx.posts || [];
   const forms = ctx.forms || [];
+  const formMap = { small: 'small_4_6', team: 'large' };
+  const allowedForms = (spec.forms || []).map(f => formMap[f] || f);
+  const wantForms = forms.map(f => formMap[f] || f);
+  const cat = rules.category || 'U13';
   return allDrills
-    .filter(d => !ctx.used.has(d.id)
-      && ((spec.parts || []).some(p => facetVals(d, 'part').includes(p)) || (hasFit && facetVals(d, 'part').includes('fitness')))
-      && fitsRules(d, ctx.players)
-      && (!(spec.forms || []).length || spec.forms.includes(facetVals(d, 'form')[0])))
+    .filter(d => {
+      if (ctx.used.has(d.id)) return false;
+      const partOk = (spec.parts || []).some(p => facetVals(d, 'part').includes(p));
+      if (!partOk) return false;
+      if (!fitsRules(d, ctx.players)) return false;
+      if (allowedForms.length) {
+        const g = drillGroup(d);
+        if (!allowedForms.includes(g)) return false;
+      }
+      return true;
+    })
     .map(d => {
-      const matchTopic = facetVals(d, 'topics').some(t => topics.includes(t)) || (hasFit && facetVals(d, 'part').includes('fitness'));
+      const matchTopic = topics.some(t => drillMatchesTheme(d, t));
       const onTopic = !topics.length || matchTopic;
       let s = Math.random() * 1.5;
       if (rules.preferFav && markOf(d.id).fav) s += 2;
@@ -3427,18 +3806,37 @@ function rankDrills(spec, topics, ctx) {
         if (!u) s += 1.5;
         else if (u.last && daysBetween(u.last, ctx.date) < 21) s -= 3;
       }
-      if (facetVals(d, 'u13').includes('yes')) s += 0.5;
-      // Šuplíky v archivu nejsou dokonalé: téma uvedené jako první je hlavní, jinak jde často jen o vedlejší prvek
-      if (topics.length && (topics.includes(facetVals(d, 'topics')[0]) || (hasFit && facetVals(d, 'part').includes('fitness')))) s += 2;
+      const u13Val = facetVals(d, 'u13')[0] || 'yes';
+      const grp = drillGroup(d);
+      const acts = facetVals(d, 'activities');
+      const foc = facetVals(d, 'focus');
+      const dur = Number(d.durationMinutes) || 10;
+      if (cat === 'U9' || cat === 'U11') {
+        if (facetVals(d, 'part').includes('game')) s += 1.5;
+        if (acts.includes('dribbling') || acts.includes('passing')) s += 1.5;
+        if (foc.includes('nonhandball')) s += 1.8;
+        if (grp === 'individual' || grp === 'pairs') s += 1.5;
+        if (cat === 'U9' && dur <= 8) s += 1.2;
+      } else if (cat === 'U13') {
+        if (u13Val === 'yes') s += 1.0;
+        else if (u13Val === 'adapt') s += 0.2;
+      } else {
+        // U15 / U17 / Dospělí: upřednostnit náročnější a týmově-taktická cvičení
+        if (u13Val === 'older') s += (cat === 'U15' ? 1.5 : 2.5);
+        else if (u13Val === 'adapt') s += 1.0;
+        if (acts.includes('powerplay') || acts.includes('def_system')) s += 1.5;
+        if (acts.includes('combo') || grp === 'large') s += 1.0;
+      }
+      if (topics.length && drillPrimaryThemeMatches(d, topics)) s += 2;
       if (posts.length && facetVals(d, 'posts').some(p => posts.includes(p))) s += 2.5;
-      if (forms.length && forms.includes(facetVals(d, 'form')[0])) s += 2;
-      if (spec.prog && (Number(d.durationMinutes) || 10) < 4) s -= 2;
+      if (wantForms.length && wantForms.includes(grp)) s += 2;
+      if (spec.prog && dur < 4) s -= 2;
       return { d, onTopic, s };
     })
     .sort((a, b) => (b.onTopic - a.onTopic) || (b.s - a.s));
 }
 function progKey(d) {
-  const f = FORM_RANK[facetVals(d, 'form')[0]] ?? 2;
+  const f = FORM_RANK[drillGroup(d)] ?? 2;
   const p = Math.min(9, ...facetVals(d, 'part').map(x => PART_RANK[x] ?? 2));
   return f * 10 + p;
 }
@@ -3546,10 +3944,10 @@ function swapDrill(blockId, drillId, fromSheet) {
     ranked = rankDrills(spec, spec.topics || [], ctx);
   }
   // Podobná délka a forma jako původní cvičení, ať nerozbije čas ani postup nácviku
-  const curForm = FORM_RANK[facetVals(cur.drill, 'form')[0]] ?? 2;
+  const curForm = FORM_RANK[drillGroup(cur.drill)] ?? 2;
   const pick = ranked.map(c => ({ ...c,
       s2: c.s - Math.abs((Number(c.d.durationMinutes) || 10) - cur.duration) * 0.3
-             - Math.abs((FORM_RANK[facetVals(c.d, 'form')[0]] ?? 2) - curForm) * (spec.prog ? 1.5 : 0) }))
+             - Math.abs((FORM_RANK[drillGroup(c.d)] ?? 2) - curForm) * (spec.prog ? 1.5 : 0) }))
     .sort((a, b) => (b.onTopic - a.onTopic) || (b.s2 - a.s2))[0];
   if (!pick) { toast('Jiné vhodné cvičení v archivu není'); return; }
   b.items[idx] = { drill: pick.d, duration: cur.duration, notes: '' };
@@ -3576,7 +3974,7 @@ function trainingChecks() {
       if (keys.some((k, i) => i && k < keys[i - 1])) out.push(`Blok „${b.name}“ nejde od jednoduchého ke hře. Zkuste ✨ nebo přeřaďte cvičení.`);
     }
     if (themes.length && b.gen && (b.gen.topic === 'theme' || b.gen.topic === 'last')) {
-      const off = b.items.filter(i => !facetVals(i.drill, 'topics').some(t => themes.includes(t)) && !(themes.includes('part:fitness') && facetVals(i.drill, 'part').includes('fitness'))).length;
+      const off = b.items.filter(i => !themes.some(t => drillMatchesTheme(i.drill, t))).length;
       if (off) out.push(`Blok „${b.name}“: ${off}× cvičení mimo téma ${themes.map(t => themeLbl(t)).join(', ')}.`);
     }
   });
@@ -3652,13 +4050,13 @@ function renderGen() {
         </div>
       </div>
       <div class="set-sec"><h3>Téma tréninku</h3>
-        ${usesLast ? `<div class="hint">Hlavní část převezme téma minulého tréninku: <b>${f.lastTheme ? esc(facetLbl('topics', f.lastTheme)) : 'žádné nenalezeno, použije se téma níže'}</b></div>` : ''}
+        ${usesLast ? `<div class="hint">Hlavní část převezme téma minulého tréninku: <b>${f.lastTheme ? esc(themeLbl(f.lastTheme)) : 'žádné nenalezeno, použije se téma níže'}</b></div>` : ''}
         <div class="hint">Můžete vybrat i více témat najednou (např. přihrávky a kondice).</div>
-        <div class="chips" style="margin-top:0">${chipH('Bez tématu', !(f.themes && f.themes.length), `setGen('themes',[])`)}${topicOptions().map(o => chipH(o.short || o.label, (f.themes || []).includes(o.id), `toggleGenArr('themes','${o.id}')`)).join('')}${chipH('Kondice', (f.themes || []).includes('part:fitness'), `toggleGenArr('themes','part:fitness')`)}</div>
+        <div class="chips" style="margin-top:0">${chipH('Bez tématu', !(f.themes && f.themes.length), `setGen('themes',[])`)}${topicOptions().map(o => chipH(o.short || o.label, (f.themes || []).includes(o.id), `toggleGenArr('themes','${o.id}')`)).join('')}</div>
       </div>
-      ${(facetDefOf('posts') || facetDefOf('form')) ? `<div class="set-sec"><h3>Upřesnit výběr (volitelné)</h3>
+      ${(facetDefOf('posts') || groupOptions().length) ? `<div class="set-sec"><h3>Upřesnit výběr (volitelné)</h3>
         ${facetDefOf('posts') ? `<div class="tb-lbl">Posty</div><div class="chips" style="margin-top:0">${facetDefOf('posts').options.filter(o => o.id !== 'all').map(o => chipH(o.short || o.label, (f.posts || []).includes(o.id), `toggleGenArr('posts','${o.id}')`)).join('')}</div>` : ''}
-        ${facetDefOf('form') ? `<div class="tb-lbl">Forma</div><div class="chips" style="margin-top:0">${facetDefOf('form').options.map(o => chipH(o.short || o.label, (f.forms || []).includes(o.id), `toggleGenArr('forms','${o.id}')`)).join('')}</div>` : ''}
+        ${groupOptions().length ? `<div class="tb-lbl">Skupiny / Forma</div><div class="chips" style="margin-top:0">${groupOptions().map(o => chipH(o.short || o.label, (f.forms || []).includes(o.id), `toggleGenArr('forms','${o.id}')`)).join('')}</div>` : ''}
       </div>` : ''}
       <div class="hint" style="font-size:12px;color:var(--text2);margin:0 2px 12px">Kategorie ${esc(rules.category)} · ${missing.length ? 'bez pomůcek: ' + esc(missing.join(', ')) : 'všechny pomůcky'} ·
         <span style="color:#93c5fd;text-decoration:underline;cursor:pointer" onclick="openSettings(true)">upravit pravidla</span></div>
@@ -3696,7 +4094,7 @@ function renderSettings() {
   const keep = prev && el.dataset.view === 'settings' ? prev.scrollTop : 0;
   const topics = topicOptions();
   const parts = (facetDefOf('part') || { options: [] }).options;
-  const forms = (facetDefOf('form') || { options: [] }).options;
+  const forms = groupOptions();
   let h = `<div class="sheet-head">
       <button class="icon-btn" onclick="sheetBack()" title="Zpět">←</button>
       <div class="sheet-title">⚙️ Nastavení tréninků<small>Platí v tomto telefonu · ukládá se samo</small></div>
@@ -3756,7 +4154,7 @@ function renderSettings() {
           <div class="tb-lbl">Téma</div>
           <select style="width:100%" onchange="setTplBlock(${i},${j},'topic',this.value)">${TOPIC_MODES.map(m => `<option value="${m.id}" ${b.topic === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}</select>
           ${b.topic === 'fixed' ? `<div class="chips" style="margin-top:6px">${topics.map(o => chipH(o.short || o.label, (b.topics || []).includes(o.id), `toggleTplTopic(${i},${j},'${o.id}')`)).join('')}</div>` : ''}
-          <div class="tb-lbl">Forma (nic vybraného = všechny)</div>
+          <div class="tb-lbl">Skupiny / Forma (nic vybraného = všechny)</div>
           <div class="chips">${forms.map(o => chipH(o.short || o.label, (b.forms || []).includes(o.id), `toggleTplForm(${i},${j},'${o.id}')`)).join('')}</div>
           <label class="set-check" style="border:none;padding-bottom:0"><input type="checkbox" ${b.prog ? 'checked' : ''} onchange="toggleTplProg(${i},${j})" />
             <span>Od jednoduchého ke hře<small>jednotlivě → dvojice → malé skupiny → celý tým</small></span></label>
@@ -4072,7 +4470,9 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
       allDrills = allDrills.filter(d => d.id !== id);
       delete drillById[id];
       try {
-        if (typeof CACHE_KEY === 'string') {
+        if (typeof window.removeCachedDrill === 'function') {
+          await window.removeCachedDrill(id);
+        } else if (typeof CACHE_KEY === 'string') {
           const cached = JSON.parse(lsGet(CACHE_KEY) || 'null');
           if (cached && Array.isArray(cached.drills)) {
             cached.drills = cached.drills.filter(d => d.id !== id);
