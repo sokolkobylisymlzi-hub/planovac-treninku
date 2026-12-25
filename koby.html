@@ -433,7 +433,9 @@
       transition: opacity .25s, transform .25s;
       pointer-events: none;
       z-index: 999;
-      white-space: nowrap;
+      width: max-content;
+      max-width: calc(100vw - 32px);
+      text-align: center;
     }
     #toast.show {
       opacity: 1;
@@ -792,9 +794,11 @@
 // Prázdné = stahuje se z PC serveru (/api/mobile-drills).
 // ═══════════════════════════════════════════════════════════════════════════
 const DATA_URL = 'https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec';
-// Fronta videí k rozboru (Google skript). Klíč jen brání náhodnému spamu.
+// Fronta videí a sdílené tréninky (Google skript). Klíč je veřejný, protože je vidět v této stránce.
+// Smí proto jen přidat video do fronty a uložit nebo smazat jeden trénink. Stejný klíč musí mít Google
+// skript, doplní ho tam pripravit-skript.cjs.
 const QUEUE_URL = 'https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec';
-const QUEUE_KEY = 'fronta-J5k1YIj4HkLz';
+const QUEUE_KEY = 'mobil-s-QOOlJWo5aH_wCjHlJd';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Stav aplikace
@@ -948,7 +952,7 @@ function savePlan(markDirty = true) {
 function loadPlanFromStorage() {
   try {
     const raw = lsGet(STORAGE_KEY);
-    if (raw) blocks = JSON.parse(raw) || [];
+    if (raw) blocks = cleanBlocks(JSON.parse(raw), true);
   } catch (_) { blocks = []; }
 }
 
@@ -973,9 +977,9 @@ function defaultName() { return 'Trénink ' + fmtDate(meta.date || todayStr()); 
 function planMinutes(bl) { return bl.reduce((s, b) => s + blockDuration(b), 0); }
 
 function loadLibrary() {
-  try { library = JSON.parse(lsGet(LIB_KEY) || '[]') || []; } catch (_) { library = []; }
-  try { cloudPlans = JSON.parse(lsGet(CLOUD_PLANS_KEY) || '[]') || []; } catch (_) { cloudPlans = []; }
-  try { meta = { ...meta, ...(JSON.parse(lsGet(META_KEY) || '{}') || {}) }; } catch (_) {}
+  try { library = cleanLibrary(JSON.parse(lsGet(LIB_KEY) || '[]')); } catch (_) { library = []; }
+  try { cloudPlans = (JSON.parse(lsGet(CLOUD_PLANS_KEY) || '[]') || []).map(normalizeSharedPlan).filter(Boolean); } catch (_) { cloudPlans = []; }
+  try { meta = cleanMeta({ ...meta, ...(JSON.parse(lsGet(META_KEY) || '{}') || {}) }); } catch (_) {}
   if (!meta.date) meta.date = todayStr();
   if (meta.libId && !library.some(t => t.id === meta.libId) && !cloudPlans.some(t => t.id === meta.libId)) {
     meta.libId = null;
@@ -985,37 +989,98 @@ function saveLibrary() { usageCache = null; lsSet(LIB_KEY, JSON.stringify(librar
 function saveCloudPlansCache() { lsSet(CLOUD_PLANS_KEY, JSON.stringify(cloudPlans)); }
 function saveMeta() { lsSet(META_KEY, JSON.stringify(meta)); }
 
-function normalizeSharedPlan(p) {
-  if (!p || typeof p !== 'object') return null;
-  const title = String(p.title || p.name || 'Tréninkový plán').trim();
-  const normBlocks = (Array.isArray(p.blocks) ? p.blocks : []).map(b => ({
-    id: b.id || uid(),
-    name: b.name || 'Blok',
+// Sdílený trénink může uložit kdokoli, kdo zná odkaz na aplikaci, a záloha může přijít v souboru od
+// cizího člověka. Dál projde jen to, co má správný tvar, jinak by trénink mohl v telefonu spustit svůj kód.
+const SAFE_ID = /^[\w.:-]{1,160}$/;
+const safeId = v => (SAFE_ID.test(String(v ?? '')) ? String(v) : '');
+const safeDate = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '')) ? String(v) : '');
+const safeTime = v => (/^\d{1,2}:\d{2}$/.test(String(v ?? '')) ? String(v) : '');
+const safeUrl = v => (/^https?:\/\//i.test(String(v ?? '').trim()) ? String(v).trim() : '');
+const isText = v => typeof v === 'string';
+
+function cleanDrill(d) {
+  const known = drillById[d.id];
+  if (known && known.id === d.id) return known;
+  const out = {};
+  // Složitější údaje, které stránka nezná, se zahodí. Texty se před vložením do stránky ještě ošetřují.
+  Object.entries(d).forEach(([k, v]) => { if (['string', 'number', 'boolean'].includes(typeof v)) out[k] = v; });
+  ['title', 'category', 'playerCount', 'courtZone', 'objective', 'organization', 'coachNote', 'seminarTitle', 'seminarPresenter']
+    .forEach(k => { if (k in out) out[k] = String(out[k]); });
+  ['durationMinutes', 'videoStart', 'videoEnd'].forEach(k => { if (k in out) out[k] = Number(out[k]) || 0; });
+  ['equipment', 'execution', 'coachingPoints', 'commonMistakes', 'progressions']
+    .forEach(k => { out[k] = (Array.isArray(d[k]) ? d[k] : []).filter(isText); });
+  if (d.facets && typeof d.facets === 'object') {
+    out.facets = Object.fromEntries(Object.entries(d.facets).filter(([, v]) => isText(v) || (Array.isArray(v) && v.every(isText))));
+  }
+  if (Array.isArray(d.boardPhases)) out.boardPhases = d.boardPhases.filter(x => x && typeof x === 'object');
+  out.id = safeId(d.id) || uid();
+  out.title = out.title || 'Cvičení';
+  out.videoUrl = safeUrl(d.videoUrl);
+  return out;
+}
+
+// own = trénink složený v tomto telefonu, u něj zůstává i zadání pro generátor
+function cleanBlocks(list, own) {
+  return (Array.isArray(list) ? list : []).filter(b => b && typeof b === 'object').map(b => ({
+    id: safeId(b.id) || uid(),
+    name: String(b.name || 'Blok'),
     plannedMinutes: Number(b.plannedMinutes) || 15,
     items: (Array.isArray(b.items) ? b.items : [])
-      .filter(it => it && it.drill)
+      .filter(it => it && it.drill && typeof it.drill === 'object')
       .map(it => {
-        const freshDrill = (it.drill.id && drillById[it.drill.id]) || it.drill;
-        const dur = Number(it.duration ?? it.customDuration ?? freshDrill.durationMinutes) || 10;
-        const notes = String(it.notes ?? it.customNotes ?? '');
-        return { drill: freshDrill, duration: dur, notes };
-      })
+        const drill = cleanDrill(it.drill);
+        return {
+          drill,
+          duration: Number(it.duration ?? it.customDuration ?? drill.durationMinutes) || 10,
+          notes: String(it.notes ?? it.customNotes ?? '')
+        };
+      }),
+    ...(own && b.gen ? { gen: b.gen } : {})
   }));
+}
+
+function cleanMeta(m) {
+  return {
+    ...m,
+    libId: safeId(m.libId) || null,
+    name: String(m.name || ''),
+    date: safeDate(m.date),
+    time: safeTime(m.time),
+    target: Number(m.target) || 0,
+    focus: String(m.focus || ''),
+    ageCategory: String(m.ageCategory || '')
+  };
+}
+
+function normalizeSharedPlan(p) {
+  if (!p || typeof p !== 'object' || !safeId(p.id)) return null;
+  const title = String(p.title || p.name || 'Tréninkový plán').trim();
   const ts = Number(p.updatedAt || p.savedAt) || Date.now();
   return {
-    id: p.id || ('plan-' + ts),
+    id: String(p.id),
     name: title,
     title,
-    date: p.date || '',
-    time: p.time || '',
+    date: safeDate(p.date),
+    time: safeTime(p.time),
     target: Number(p.target) || 0,
-    focus: p.focus || '',
-    ageCategory: p.ageCategory || '',
+    focus: String(p.focus || ''),
+    ageCategory: String(p.ageCategory || ''),
     section: p.section === 'school' ? 'school' : 'handball',
-    blocks: normBlocks,
+    blocks: cleanBlocks(p.blocks),
     savedAt: ts,
     updatedAt: ts
   };
+}
+
+// Tréninky uložené v tomto telefonu nebo v souboru zálohy. Žádný se nezahodí, jen se opraví.
+function cleanLibrary(list) {
+  return (Array.isArray(list) ? list : []).filter(t => t && typeof t === 'object').map(t => ({
+    ...normalizeSharedPlan({ ...t, id: safeId(t.id) || 'plan-' + uid(), title: t.name || t.title }),
+    blocks: cleanBlocks(t.blocks, true),
+    savedAt: Number(t.savedAt) || 0,
+    cloudAt: Number(t.cloudAt) || 0,
+    unsent: !!t.unsent
+  }));
 }
 
 function toCloudPlanPayload(entry) {
@@ -1054,6 +1119,57 @@ function toCloudPlanPayload(entry) {
   };
 }
 
+// Co trenérovi říct, když se Disk neozve nebo něco odmítne
+function diskProblem(e) {
+  if (navigator.onLine === false) return 'telefon je bez internetu';
+  if (e instanceof TypeError) return 'Google Disk se neozval, zkontrolujte internet';
+  return e instanceof SyntaxError ? 'Google Disk odpověděl nesrozumitelně' : e.message;
+}
+
+// Obsah tréninku na porovnání, jestli je v telefonu otevřená stejná verze
+const planContent = (p, bl) => JSON.stringify([p.name, p.date, p.time || '', Number(p.target) || 0, p.focus || '',
+  bl.map(b => [b.name, b.plannedMinutes, b.items.map(i => [i.drill.id, i.duration, i.notes])])]);
+
+// Coach Pro má tréninky i ve svém kalendáři (napojuje se v mobil-coach.js). Trénink z kalendáře se
+// kvůli smazání na Disku neztratí a úprava z PC se do kalendáře propíše.
+let inCalendar = () => false;
+let updateCalendar = () => {};
+
+// Trénink, který mezitím upravil nebo smazal někdo jiný (PC, kolegyně). Telefon dřív ukazoval pořád svou
+// starší kopii a při dalším uložení jí tu novější přepsal. Neodeslané změny z telefonu mají přednost.
+function takeNewerFromDisk(deletedIds) {
+  let news = 0;
+  library = library.filter(t => {
+    const gone = t.cloudAt && !t.unsent && deletedIds.includes(t.id) && !cloudPlans.some(c => c.id === t.id) && !inCalendar(t.id);
+    if (gone) news++;
+    return !gone;
+  }).map(t => {
+    const c = cloudPlans.find(x => x.id === t.id);
+    const newer = c && !t.unsent && (t.cloudAt ? c.updatedAt !== t.cloudAt : c.updatedAt > t.savedAt);
+    if (!newer) return t;
+    const fresh = { ...JSON.parse(JSON.stringify(c)), cloudAt: c.updatedAt, unsent: false };
+    if (planContent(c, c.blocks) !== planContent(t, t.blocks)) { news++; updateCalendar(fresh); }
+    return fresh;
+  });
+  saveLibrary();
+
+  // Otevřený trénink bez rozpracovaných změn se taky vymění za novější
+  if (meta.libId && !meta.dirty) {
+    const t = library.find(x => x.id === meta.libId) || cloudPlans.find(x => x.id === meta.libId);
+    if (!t) { meta.libId = null; meta.dirty = blocks.length > 0; saveMeta(); }
+    else if (planContent(t, t.blocks) !== planContent(meta, blocks)) {
+      blocks = JSON.parse(JSON.stringify(t.blocks));
+      refreshDrills(blocks);
+      meta = cleanMeta({ ...meta, name: t.name, date: t.date, time: t.time, target: t.target, focus: t.focus, ageCategory: t.ageCategory });
+      saveMeta();
+      savePlan(false);
+      render();
+    }
+  }
+  if (news) toast('☁️ Staženy úpravy tréninků z Disku');
+}
+
+let cloudPlansLoadedAt = 0;
 async function loadCloudPlans(silent) {
   cloudPlansState = { loading: true, error: '' };
   if (document.getElementById('menu-lib')?.style.display === 'block') renderLibrary();
@@ -1068,18 +1184,22 @@ async function loadCloudPlans(silent) {
       .map(normalizeSharedPlan)
       .filter(Boolean);
     cloudPlans = list;
+    cloudPlansLoadedAt = Date.now();
     saveCloudPlansCache();
     cloudPlansState = { loading: false, error: '' };
+    takeNewerFromDisk(Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : []);
     if (tab === 'plan' && document.getElementById('content').style.display !== 'none' && !planForm) render();
   } catch (e) {
-    cloudPlansState = { loading: false, error: 'Nepodařilo se načíst z Disku (offline nebo starší verze skriptu).' };
-    if (!silent) toast('⚠️ Nepodařilo se načíst sdílené plány z Disku');
+    cloudPlansState = { loading: false, error: `Sdílené tréninky se nepodařilo načíst: ${diskProblem(e)}.` };
+    if (!silent) toast(`⚠️ Sdílené tréninky se nepodařilo načíst: ${diskProblem(e)}`, 4000);
   }
   if (document.getElementById('menu-lib')?.style.display === 'block') renderLibrary();
 }
 
+// Vrací prázdný text, když je trénink na Disku, jinak důvod, proč není
 async function syncPlanToCloud(entry) {
   const payload = toCloudPlanPayload(entry);
+  const version = entry.savedAt; // během odesílání může trenér trénink upravit znovu
   try {
     const res = DATA_URL
       ? await fetch(QUEUE_URL, {
@@ -1098,15 +1218,44 @@ async function syncPlanToCloud(entry) {
       cloudPlans = data.plans.map(normalizeSharedPlan).filter(Boolean);
     } else {
       const idx = cloudPlans.findIndex(p => p.id === payload.id);
-      const norm = normalizeSharedPlan(payload);
+      // Čas úpravy dává Disk, hodiny v telefonu můžou jít jinak
+      const norm = normalizeSharedPlan({ ...payload, updatedAt: data.updatedAt || payload.updatedAt });
       if (idx >= 0) cloudPlans[idx] = norm;
       else cloudPlans.unshift(norm);
     }
     saveCloudPlansCache();
-    return true;
-  } catch (_) {
-    return false;
+    const mine = library.find(t => t.id === payload.id);
+    const saved = cloudPlans.find(p => p.id === payload.id);
+    if (mine && saved) { mine.unsent = mine.savedAt !== version; mine.cloudAt = saved.updatedAt; saveLibrary(); }
+    if (tab === 'plan' && !planForm) render(); // zmizí štítek o čekání na odeslání
+    return '';
+  } catch (e) {
+    return diskProblem(e);
   }
+}
+
+// Posílá se jen označení jednoho tréninku. Dřív šel zpátky celý seznam a mazal tím tréninky,
+// které mezitím uložil někdo jiný.
+async function deleteFromDisk(id) {
+  const res = DATA_URL
+    ? await fetch(QUEUE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'plans-delete', key: QUEUE_KEY, id })
+      })
+    : await fetch('/api/plans', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteId: id })
+      });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+  if (DATA_URL && data.deletedId !== id) throw new Error('Google Disk smazání nepotvrdil');
+  cloudPlans = cloudPlans.filter(x => x.id !== id);
+  saveCloudPlansCache();
+  // Kopie v tomto telefonu zůstává, dokud ji trenér nesmaže zvlášť
+  const mine = library.find(x => x.id === id);
+  if (mine) { mine.cloudAt = 0; saveLibrary(); }
 }
 
 function saveStateText() {
@@ -1130,6 +1279,7 @@ function updateMeta(key, val) {
 async function saveTraining(silent, pushCloud) {
   if (!blocks.length && !meta.date) { if (!silent) toast('Plán je prázdný'); return; }
   const name = (meta.name || '').trim() || defaultName();
+  const onDisk = cloudPlans.find(c => c.id === meta.libId);
   const entry = {
     id: meta.libId || ('plan-' + Date.now()),
     name,
@@ -1140,8 +1290,10 @@ async function saveTraining(silent, pushCloud) {
     ageCategory: meta.ageCategory || '',
     section,
     blocks: JSON.parse(JSON.stringify(blocks)),
-    savedAt: Date.now()
+    savedAt: Date.now(),
+    cloudAt: (onDisk || {}).updatedAt || 0
   };
+  entry.unsent = !onDisk || planContent(onDisk, onDisk.blocks) !== planContent(entry, entry.blocks);
   const i = library.findIndex(t => t.id === entry.id);
   if (i >= 0) library[i] = entry; else library.unshift(entry);
   meta = { ...meta, libId: entry.id, name, dirty: false };
@@ -1149,11 +1301,11 @@ async function saveTraining(silent, pushCloud) {
   saveMeta();
   if (!silent) {
     render();
-    const okCloud = await syncPlanToCloud(entry);
-    if (okCloud) {
+    const problem = await syncPlanToCloud(entry);
+    if (!problem) {
       toast(pushCloud ? '☁️ Uloženo i na Disk pro PC' : '💾 Uloženo (v telefonu i na Disku)');
     } else {
-      toast('💾 Uloženo v telefonu (offline — na Disk pošlete později)');
+      toast(`💾 Uloženo jen v telefonu, na Disk pošlete později. Důvod: ${problem}`, 5000);
     }
   }
 }
@@ -1162,12 +1314,12 @@ async function pushLocalPlanToCloud(id) {
   const t = library.find(x => x.id === id);
   if (!t) return;
   toast('☁️ Nahrávám na Google Disk…');
-  const ok = await syncPlanToCloud({ ...t, section: t.section || section });
-  if (ok) {
+  const problem = await syncPlanToCloud({ ...t, section: t.section || section });
+  if (!problem) {
     renderLibrary();
     toast('☁️ Trénink uložen na Google Disk (uvidíte ho i v PC)');
   } else {
-    toast('⚠️ Nepodařilo se uložit na Google Disk');
+    toast(`⚠️ Na Google Disk se neuložilo: ${problem}`, 5000);
   }
 }
 
@@ -1220,7 +1372,6 @@ function openTraining(id, asCopy, fromCloud) {
 function deleteTraining(id) {
   const t = library.find(x => x.id === id);
   if (!t || !confirm(`Smazat uložený trénink „${t.name}“ z telefonu?`)) return;
-  if (meta.libId === id) { meta.libId = null; }
   library = library.filter(x => x.id !== id);
   if (meta.libId === id && !cloudPlans.some(c => c.id === id)) { meta.libId = null; meta.dirty = true; saveMeta(); }
   saveLibrary();
@@ -1231,29 +1382,14 @@ function deleteTraining(id) {
 async function deleteCloudPlan(id) {
   const t = cloudPlans.find(x => x.id === id);
   if (!t || !confirm(`Smazat sdílený trénink „${t.name}“ z Google Disku (zmizí i v PC)?`)) return;
-  const remaining = cloudPlans.filter(x => x.id !== id);
   try {
-    const res = DATA_URL
-      ? await fetch(QUEUE_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'plans-save', key: QUEUE_KEY, plans: remaining.map(toCloudPlanPayload) })
-        })
-      : await fetch('/api/plans', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ plans: remaining.map(toCloudPlanPayload), deleteId: id })
-        });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
-    cloudPlans = remaining;
-    saveCloudPlansCache();
+    await deleteFromDisk(id);
     if (meta.libId === id && !library.some(x => x.id === id)) { meta.libId = null; meta.dirty = true; saveMeta(); }
     renderLibrary();
     render();
     toast('🗑️ Plán smazán z Google Disku');
-  } catch (_) {
-    toast('⚠️ Nepodařilo se smazat plán z Google Disku');
+  } catch (e) {
+    toast(`⚠️ Z Disku se nesmazalo: ${diskProblem(e)}`, 5000);
   }
 }
 
@@ -1758,8 +1894,8 @@ function renderTraining(content) {
       const d = item.drill;
       const id = d.id;
       const fav = markOf(id).fav;
-      const sub = [d.seminarPresenter, videoLink(d) ? '<span class="vid-mark">▶ video</span>' : '']
-        .filter(Boolean).map(x => x.startsWith('<') ? x : esc(x)).join(' · ');
+      const sub = [esc(d.seminarPresenter), videoLink(d) ? '<span class="vid-mark">▶ video</span>' : '']
+        .filter(Boolean).join(' · ');
       const note = (item.notes || '').trim();
       html += `
         <div class="drill-row" onclick="openItem('${block.id}','${jsId(id)}')">
@@ -1790,7 +1926,7 @@ function videoLink(d) {
   const t = Math.max(0, parseInt(d.videoStart, 10) || 0);
   const m = u.match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([\w-]{11})/);
   if (m) return `https://youtu.be/${m[1]}${t ? `?t=${t}` : ''}`;
-  return u;
+  return safeUrl(u);
 }
 function fmtSec(t) {
   t = Math.max(0, parseInt(t, 10) || 0);
@@ -2261,7 +2397,7 @@ function renderQueueList() {
   el.innerHTML = q.list.map(it => {
     const d = new Date(it.addedAt);
     const when = isNaN(d) ? '' : `${d.getDate()}. ${d.getMonth() + 1}.`;
-    return `<div class="q-item"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a>
+    return `<div class="q-item"><a href="${esc(safeUrl(it.url) || '#')}" target="_blank" rel="noopener">${esc(it.url)}</a>
       <div class="result-sub">${when}${it.section === 'school' ? ' · Škola' : ''}${it.from ? ' · ' + esc(it.from) : ''}${it.note ? ' · ' + esc(it.note) : ''}</div></div>`;
   }).join('');
 }
@@ -2707,8 +2843,7 @@ function restoreMyData(input) {
       saveMarks();
       // Uložené tréninky sloučit podle ID (novější verze vyhrává)
       let added = 0;
-      (Array.isArray(data.library) ? data.library : []).forEach(t => {
-        if (!t || !t.id) return;
+      cleanLibrary(data.library).forEach(t => {
         const i = library.findIndex(x => x.id === t.id);
         if (i < 0) { library.push(t); added++; }
         else if ((t.savedAt || 0) > (library[i].savedAt || 0)) library[i] = t;
@@ -2719,9 +2854,10 @@ function restoreMyData(input) {
         saveRules();
       }
       if (replacePlan && Array.isArray(data.plan)) {
-        blocks = data.plan;
+        blocks = cleanBlocks(data.plan, true);
         refreshDrills(blocks);
-        meta = { libId: null, name: '', date: todayStr(), dirty: true, ...(data.meta || {}) };
+        meta = cleanMeta({ libId: null, name: '', dirty: true, ...(data.meta || {}) });
+        if (!meta.date) meta.date = todayStr();
         if (meta.libId && !library.some(t => t.id === meta.libId)) meta.libId = null;
         saveMeta();
         savePlan(false);
@@ -2763,7 +2899,12 @@ async function keepAwake(on) {
     } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch (_) {}
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && tab === 'hala') keepAwake(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (tab === 'hala') keepAwake(true);
+  // Telefon nechává aplikaci otevřenou i celé dny, mezitím mohl trénink někdo upravit
+  if (Date.now() - cloudPlansLoadedAt > 60000) loadCloudPlans(true);
+});
 
 // Všechny tréninky pro kalendář: v telefonu + na Disku (bez dvojic)
 function allPlans() {
@@ -2810,7 +2951,8 @@ function planCard(p) {
   const len = planLen(p);
   const empty = !drills;
   const cur = p.id === meta.libId;
-  const where = p.where === 'local' ? '📱 v telefonu' : p.where === 'cloud' ? '☁️ na Disku' : '📱 + ☁️';
+  const where = p.where === 'local' ? '📱 v telefonu' : p.where === 'cloud' ? '☁️ na Disku'
+    : p.unsent ? '📱 změny čekají na odeslání na Disk' : '📱 + ☁️';
   const end = endTime(p.time, len);
   return `<div class="plan-card ${empty ? 'empty' : ''} ${cur ? 'current' : ''}">
       <div class="pc-top">
@@ -2871,7 +3013,7 @@ function renderPlan() {
     h += `<div class="day-title" style="margin-top:16px"><span>Nejbližší tréninky</span></div>`;
     let lastDate = '';
     upcoming.forEach(p => {
-      if (p.date !== lastDate) { h += `<div style="font-size:12px;color:#93c5fd;margin:6px 0 4px;font-weight:700;cursor:pointer" onclick="calPick('${p.date}')">${esc(dayLabel(p.date))}</div>`; lastDate = p.date; }
+      if (p.date !== lastDate) { h += `<div style="font-size:12px;color:#93c5fd;margin:6px 0 4px;font-weight:700;cursor:pointer" onclick="calPick('${jsStr(p.date)}')">${esc(dayLabel(p.date))}</div>`; lastDate = p.date; }
       h += planCard(p);
     });
   }
@@ -2938,12 +3080,14 @@ function submitPlanForm(compose) {
     if (!p) { // trénink jen na Disku: vezme se do telefonu
       const c = cloudPlans.find(x => x.id === f.id);
       if (!c) return;
-      p = JSON.parse(JSON.stringify(c)); library.unshift(p);
+      p = { ...JSON.parse(JSON.stringify(c)), cloudAt: c.updatedAt }; library.unshift(p);
     }
-    Object.assign(p, { date: f.date, time: f.time, target: f.target, focus: f.focus, name: (f.name || '').trim() || p.name, savedAt: Date.now() });
+    Object.assign(p, { date: f.date, time: f.time, target: f.target, focus: f.focus, name: (f.name || '').trim() || p.name, savedAt: Date.now(), unsent: true });
     saveLibrary();
     if (meta.libId === p.id) { Object.assign(meta, { date: p.date, time: p.time, target: p.target, focus: p.focus, name: p.name }); saveMeta(); }
-    if (f.where !== 'local') syncPlanToCloud(p);
+    if (f.where !== 'local') {
+      syncPlanToCloud(p).then(problem => { if (problem) toast(`⚠️ Přesunuto jen v telefonu, na Disk se neodeslalo: ${problem}`, 5000); });
+    }
     planForm = null; calSel = f.date; calMonth = f.date.slice(0, 7);
     render();
     toast('✓ Trénink přesunut');
@@ -2976,29 +3120,20 @@ async function deletePlan(id, where) {
   if (!p) return;
   const txt = where === 'local' ? 'z tohoto telefonu' : where === 'cloud' ? 'ze sdíleného Disku (zmizí i v PC)' : 'z telefonu i ze sdíleného Disku (zmizí i v PC)';
   if (!confirm(`Smazat trénink „${p.name}“ ${txt}?`)) return;
+  // Nejdřív Disk: když se nepovede, zůstane trénink celý a dá se to zkusit znovu
+  if (where !== 'local') {
+    try {
+      await deleteFromDisk(id);
+    } catch (e) {
+      toast(`⚠️ Nesmazáno: ${diskProblem(e)}`, 5000);
+      return;
+    }
+  }
   if (where !== 'cloud') {
     library = library.filter(x => x.id !== id);
     saveLibrary();
   }
   if (meta.libId === id) { meta.libId = null; meta.dirty = blocks.length > 0; saveMeta(); }
-  if (where !== 'local') {
-    const remaining = cloudPlans.filter(x => x.id !== id);
-    try {
-      const res = await fetch(QUEUE_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'plans-save', key: QUEUE_KEY, plans: remaining.map(toCloudPlanPayload) })
-      });
-      const data = await res.json();
-      if (!res.ok || data.ok === false) throw new Error(data.error || 'HTTP ' + res.status);
-      cloudPlans = remaining;
-      saveCloudPlansCache();
-    } catch (_) {
-      render();
-      toast('⚠️ Z Disku se smazat nepodařilo (offline?) – zkuste znovu');
-      return;
-    }
-  }
   render();
   toast('🗑️ Smazáno');
 }
@@ -3818,7 +3953,8 @@ function esc(str) {
     .replace(/&/g,'&amp;')
     .replace(/</g,'&lt;')
     .replace(/>/g,'&gt;')
-    .replace(/"/g,'&quot;');
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#39;');
 }
 // Text vložený do onclick='…' uvnitř atributu v uvozovkách
 function jsStr(s) { return esc(String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'")); }
@@ -3937,11 +4073,11 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
       delete drillById[id];
       try {
         if (typeof CACHE_KEY === 'string') {
-          const cached = lsGet(CACHE_KEY);
+          const cached = JSON.parse(lsGet(CACHE_KEY) || 'null');
           if (cached && Array.isArray(cached.drills)) {
             cached.drills = cached.drills.filter(d => d.id !== id);
             cached.total = cached.drills.length;
-            lsSet(CACHE_KEY, cached);
+            lsSet(CACHE_KEY, JSON.stringify(cached));
           }
         }
       } catch {}
@@ -4011,6 +4147,23 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
     else mobileTab(tabName);
   };
 
+  const calendarExercises = list => list.flatMap(block => {
+    const part = guessPart(block.name);
+    const phase = part === 'warmup' ? 'warm' : part === 'cooldown' ? 'end' : 'main';
+    return block.items.map(({drill, duration}) => ({
+      phase, sourceId:drill.id, name:drill.title, cat:drill.category,
+      minutes:duration, aids:drill.equipment || [],
+      description:[drill.objective, drill.organization].filter(Boolean).join('\n'),
+      video:videoLink(drill)
+    }));
+  });
+  inCalendar = id => parent.hasMobilePlan(id);
+  updateCalendar = plan => {
+    if (!plan.date || !parent.hasMobilePlan(plan.id)) return;
+    try { parent.saveMobileUnit({...plan, minutes:planMinutes(plan.blocks)}, calendarExercises(plan.blocks), true); }
+    catch (error) { console.warn('Kalendář se nepodařilo doplnit:', error); }
+  };
+
   window.saveToCoachCalendar = async function () {
     if (!meta.date) {
       toast('Vyberte datum tréninku.');
@@ -4020,17 +4173,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
     try {
       await saveTraining(true);
       const entry = library.find(plan => plan.id === meta.libId);
-      const exercises = blocks.flatMap(block => {
-        const part = guessPart(block.name);
-        const phase = part === 'warmup' ? 'warm' : part === 'cooldown' ? 'end' : 'main';
-        return block.items.map(({drill, duration}) => ({
-          phase, sourceId:drill.id, name:drill.title, cat:drill.category,
-          minutes:duration, aids:drill.equipment || [],
-          description:[drill.objective, drill.organization].filter(Boolean).join('\n'),
-          video:videoLink(drill)
-        }));
-      });
-      parent.saveMobileUnit({...entry, minutes:planMinutes(blocks)}, exercises);
+      parent.saveMobileUnit({...entry, minutes:planMinutes(blocks)}, calendarExercises(blocks));
     } catch (error) {
       toast('Trénink se do kalendáře neuložil. ' + error.message);
     }
@@ -4052,7 +4195,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
     refreshCoachVideos();
     const request = parent.takeMobileRequest();
     if (request?.entry) {
-      const entry = request.entry;
+      const [entry] = cleanLibrary([request.entry]);
       if (!library.some(plan => plan.id === entry.id)) library.unshift(entry);
       openTraining(entry.id, false, false);
     } else if (request?.date) {

@@ -693,6 +693,7 @@ let ui={dn:{type:"vše",focus:"vše"},dnEdit:null,dnGo:null,q:"",cat:"vše",phas
 const $=(s,r)=>(r||document).querySelector(s);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=s=>String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
+const webUrl=u=>/^https?:\/\//i.test(String(u||"").trim())?esc(u):"#"; // jiný odkaz než na web by po klepnutí mohl spustit kód
 const drill=id=>S.drills.find(d=>d.id===id)||(S.arc&&S.arc[id])||null;
 const cc=c=>"c"+CATS.indexOf(c);
 const srcOf=u=>{const h=String(u||"").toLowerCase();return /youtube\.com|youtu\.be/.test(h)?"YouTube":/instagram\.com/.test(h)?"Instagram":/facebook\.com|fb\.watch/.test(h)?"Facebook":/tiktok\.com/.test(h)?"TikTok":"odkaz";};
@@ -1095,6 +1096,14 @@ document.addEventListener("submit",e=>{
     S.units=units;if(note)sendSvenFeedback({...unit,...updates},note);location.hash="plan/"+unit.id;toast(noteOnly?"Poznámka je uložená.":"Docházka a poznámka jsou uložené.");
   }
 });
+// Záloha od cizího člověka může v údajích nést kód, ten by se po obnovení spustil. Obyčejné formátování
+// textu nevadí, jedno cvičení z archivu má v popisu kurzívu.
+const FOREIGN_CODE=/<(script|iframe|object|embed|svg|math|form|base|meta|link|style)\b|<[a-z][^>]*\son[a-z]+\s*=|["'`][^<>]*\bon[a-z]+\s*=|javascript:/i;
+function checkBackup(node){
+  if(typeof node==="string"){
+    if(FOREIGN_CODE.test(node))throw new Error("Soubor obsahuje kód, který do zálohy nepatří.");
+  }else if(node&&typeof node==="object")Object.entries(node).forEach(([key,value])=>{checkBackup(key);checkBackup(value);});
+}
 document.addEventListener("change",e=>{
   if(e.target.id==="coach-jump-date"&&e.target.valueAsDate)selectCoachDay(e.target.value);
   if(e.target.id==="coach-backup-import"&&e.target.files?.[0]){
@@ -1104,8 +1113,10 @@ document.addEventListener("change",e=>{
       try{
         const parsed=JSON.parse(String(reader.result||""));
         if(!parsed||!Array.isArray(parsed.units))throw new Error("Neplatný soubor zálohy.");
-        S=Object.assign(fresh(),parsed);
-        save();
+        checkBackup(parsed);
+        const restored=Object.assign(fresh(),parsed);
+        localStorage.setItem(KEY,JSON.stringify(restored)); // nejdřív uložit, na plném telefonu by jinak obnova zmizela
+        S=restored;
         vCoachHome();
         toast("Záloha byla obnovena.");
       }catch(err){toast("Obnova se nepodařila: "+err.message);}
@@ -1172,7 +1183,7 @@ function dayPanel(k,u){
     <div><h3>Cvičení</h3><ul class="list" style="margin-top:6px;gap:4px">${u.drills.map(id=>drill(id)).filter(Boolean).map(x=>`<li class="${cc(x.cat)}" style="align-items:center"><i class="cdot"></i><button class="link" data-act="detail" data-id="${x.id}" style="font-weight:500">${esc(x.name)}</button></li>`).join("")}</ul></div>`;
   if(u.att) h+=`<div><h3>Docházka</h3><p style="margin-top:4px"><b class="num">${u.att.length} z ${teamPlayers().length}</b> hráček${absent.length?`. Chyběly: ${absent.map(p=>esc(p.name)+(p.num!=null?" ("+p.num+")":"")).join(", ")}`:""}</p></div>
     <div><h3>Deník</h3>${u.note?`<p style="margin-top:4px">${stars(u.note.rate)}</p><p><b>Zopakovat:</b> ${esc(u.note.again)}</p>`:`<p class="muted" style="margin-top:4px">Poznámka zatím chybí. <a href="#denik">Doplnit v deníku</a></p>`}</div>`;
-  h+=`<div class="row">${u.planned?`<button class="btn pri" data-act="open-unit" data-id="${u.id}">Otevřít v sekci Trénink</button><button class="btn" data-act="del-unit" data-id="${u.id}">Zrušit jednotku</button>`:`<button class="btn" data-act="copy-unit" data-id="${u.id}">Použít jako základ nového tréninku</button>`}</div>`;
+  h+=`<div class="row">${u.planned?`<button class="btn pri" data-act="open-unit" data-id="${esc(u.id)}">Otevřít v sekci Trénink</button><button class="btn" data-act="del-unit" data-id="${esc(u.id)}">Zrušit jednotku</button>`:`<button class="btn" data-act="copy-unit" data-id="${esc(u.id)}">Použít jako základ nového tréninku</button>`}</div>`;
   return h;
 }
 function dayItems(k){
@@ -1181,7 +1192,7 @@ function dayItems(k){
   const matches=S.matches.filter(m=>m.date===k&&!tours.some(f=>f.id===m.folderId));
   return {units,tours,matches};
 }
-const chipUnit=u=>`<button class="ev ${cc(u.focus)}${u.planned?" pl":""}" data-act="${u.planned?"open-unit":"pu-done"}" data-id="${u.id}" title="Trénink, zaměření ${esc(u.focus)}${u.planned?" · otevře se v sekci Trénink":""}"><i class="cdot"></i><span>${u.time?u.time+" · ":"Trénink · "}${esc(u.mobilePlan?.name || u.focus)}</span></button>`;
+const chipUnit=u=>`<button class="ev ${cc(u.focus)}${u.planned?" pl":""}" data-act="${u.planned?"open-unit":"pu-done"}" data-id="${esc(u.id)}" title="Trénink, zaměření ${esc(u.focus)}${u.planned?" · otevře se v sekci Trénink":""}"><i class="cdot"></i><span>${u.time?esc(u.time)+" · ":"Trénink · "}${esc(u.mobilePlan?.name || u.focus)}</span></button>`;
 const chipMatch=m=>`<button class="ev mt${m.status==="live"?" pl":""}" data-act="pm-open" data-id="${m.id}" title="Zápas vs ${esc(m.opponent)} · otevře se v sekci Zápasy"><i class="cdot"></i><span>vs ${esc(m.opponent)}${m.status==="finished"?" "+m.ourScore+":"+m.oppScore:""}</span></button>`;
 const chipTour=f=>`<button class="ev tu" data-act="pt-open" data-id="${f.id}" title="Turnaj ${esc(f.name)} · otevře se v sekci Zápasy"><i class="cdot"></i><span>${esc(f.name)}</span></button>`;
 function vPlan(){
@@ -1267,7 +1278,7 @@ function vPriprava(){
   <div class="head"><div><h1>Trénink</h1><p class="muted">Vlevo výběr cvičení z archivu a z drillů kategorie, vpravo časová osa. Cvičení přidáte tlačítkem + nebo přetažením.</p></div>
     <div class="row" style="align-items:end"><a class="btn" href="#denik">Deník</a><button class="btn" data-act="new-unit">Nový trénink</button>
       <label class="field" for="tpl">Začít z
-        <select id="tpl"><option value="">prázdné osy</option><option value="tpl">šablony 90 minut</option>${S.units.filter(u=>u.att).map(u=>`<option value="${u.id}">kopie ${esc(fmtDate(u.date))} (${esc(u.focus)})</option>`).join("")}</select></label>
+        <select id="tpl"><option value="">prázdné osy</option><option value="tpl">šablony 90 minut</option>${S.units.filter(u=>u.att).map(u=>`<option value="${esc(u.id)}">kopie ${esc(fmtDate(u.date))} (${esc(u.focus)})</option>`).join("")}</select></label>
     </div></div>
   <section class="card"><div class="row" style="gap:12px;align-items:end">
     <label class="field" for="p-date">Datum<input id="p-date" type="date" value="${esc(p.date)}"></label>
@@ -1300,7 +1311,7 @@ function renderCats(){
 }
 function drillCard(d,act,label){
   return `<div class="drill ${cc(d.cat)}" draggable="true" data-drill="${d.id}"><button class="t link" data-act="detail" data-id="${d.id}">${esc(d.name)}</button>
-    <span class="m">${d.cat} · ${d.min} min${d.aids.length?" · "+esc(d.aids.join(", ")):""}${d.video?" · ▶ "+srcOf(d.video):""}${d.anim?" · ◆ animace":""}</span>
+    <span class="m">${esc(d.cat)} · ${d.min} min${d.aids.length?" · "+esc(d.aids.join(", ")):""}${d.video?" · ▶ "+srcOf(d.video):""}${d.anim?" · ◆ animace":""}</span>
     <button class="btn ico" data-act="${act}" data-id="${d.id}" aria-label="${label}: ${esc(d.name)}" title="${label}">+</button></div>`;
 }
 function renderLib(){
@@ -1316,14 +1327,14 @@ function renderAxis(){
       <div style="text-align:right"><div class="total num">${tot} / ${p.len} min</div>
         <span class="small" style="color:${diff<0?"var(--crit)":"var(--muted)"}">${diff>0?"zbývá "+diff+" min":diff<0?"přetahuje o "+(-diff)+" min":"přesně na čas"}</span></div></div>
     <div class="strip" aria-label="Rozložení tréninku podle kategorií">${PHASES.map(([k])=>p.phases[k].map(it=>{const d=drill(it.drillId);return `<button class="seg ${cc(d.cat)}" style="flex:${it.min} 1 0" data-act="detail" data-id="${d.id}" title="${esc(d.name)} · ${it.min} min" aria-label="${esc(d.name)}, ${it.min} minut"></button>`;}).join("")).filter(Boolean).join('<i class="seg gap"></i>')}${diff>0?`<i class="seg rest" style="flex:${diff} 1 0"></i>`:""}</div>
-    <div class="legend">${[...new Set(allItems().map(i=>drill(i.drillId).cat))].map(c=>`<span><i class="cdot ${cc(c)}"></i>${c}</span>`).join("")}</div>`;
+    <div class="legend">${[...new Set(allItems().map(i=>drill(i.drillId).cat))].map(c=>`<span><i class="cdot ${cc(c)}"></i>${esc(c)}</span>`).join("")}</div>`;
   PHASES.forEach(([k,n])=>{
     const items=p.phases[k], sum=items.reduce((a,i)=>a+i.min,0);
     html+=`<div class="phase${ui.phase===k?" active":""}" data-phase="${k}">
       <button class="phase-h" data-act="phase" data-v="${k}" aria-pressed="${ui.phase===k}"><h3>${n}</h3><span class="pill num">${sum} min</span></button>`;
     html+=items.length?items.map((it,i)=>{const d=drill(it.drillId);const from=hm(t);t+=it.min;
       return `<div class="item ${cc(d.cat)}" draggable="true" data-item="${it.uid}"><span class="time num">${from}</span>
-        <div><button class="t link" data-act="detail" data-id="${d.id}">${esc(d.name)}</button><div class="m">${d.cat}${d.aids.length?" · "+esc(d.aids.join(", ")):""}${d.video?" · ▶ "+srcOf(d.video):""}${d.anim?" · ◆ animace":""}</div></div>
+        <div><button class="t link" data-act="detail" data-id="${d.id}">${esc(d.name)}</button><div class="m">${esc(d.cat)}${d.aids.length?" · "+esc(d.aids.join(", ")):""}${d.video?" · ▶ "+srcOf(d.video):""}${d.anim?" · ◆ animace":""}</div></div>
         <div class="ctl"><button class="btn ico" data-act="min" data-id="${it.uid}" data-v="-1" aria-label="Zkrátit o minutu">−</button><span class="min num">${it.min} min</span><button class="btn ico" data-act="min" data-id="${it.uid}" data-v="1" aria-label="Prodloužit o minutu">+</button>
           <button class="btn ico" data-act="mv" data-id="${it.uid}" data-v="-1" aria-label="Posunout výš">↑</button><button class="btn ico" data-act="mv" data-id="${it.uid}" data-v="1" aria-label="Posunout níž">↓</button>
           <button class="btn ico" data-act="rm" data-id="${it.uid}" aria-label="Odebrat ${esc(d.name)}">×</button></div></div>`;}).join("")
@@ -1396,7 +1407,7 @@ function renderHall(){
   let t=startMin(); for(let i=0;i<ui.hall;i++) t+=items[i].min;
   el.innerHTML=`<div class="row" style="justify-content:space-between"><span class="pill num">${ui.hall+1} / ${items.length}</span><button class="btn" data-act="hall-close">Zavřít</button></div>
     <button class="hall-body" data-act="hall-next" aria-label="Další bod"><span class="k">${esc(it.phase)} · ${hm(t)} · ${it.min} min</span><span class="n">${esc(d.name)}</span>${d.anim?`<span class="tb-prev">${boardPreview(d.anim,"hl")}</span>`:""}<span class="d">${esc(d.desc)}</span><span class="a">${d.aids.length?"Pomůcky: "+esc(d.aids.join(", ")):"Bez pomůcek"}</span></button>
-    <div class="row" style="justify-content:space-between"><span class="row"><button class="btn" data-act="hall-prev"${ui.hall===0?" disabled":""}>Zpět</button>${d.video?`<a class="btn pri" href="${esc(d.video)}" target="_blank" rel="noopener" style="text-decoration:none">▶ Pustit video</a>`:""}${d.anim?`<button class="btn pri" data-act="tb-open" data-id="${d.id}" data-v="2d">▶ Přehrát animaci</button>`:""}</span><span class="muted">${ui.hall<items.length-1?"Klepnutím přejdete na další bod":"Poslední bod tréninku"}</span></div>`;
+    <div class="row" style="justify-content:space-between"><span class="row"><button class="btn" data-act="hall-prev"${ui.hall===0?" disabled":""}>Zpět</button>${d.video?`<a class="btn pri" href="${webUrl(d.video)}" target="_blank" rel="noopener" style="text-decoration:none">▶ Pustit video</a>`:""}${d.anim?`<button class="btn pri" data-act="tb-open" data-id="${d.id}" data-v="2d">▶ Přehrát animaci</button>`:""}</span><span class="muted">${ui.hall<items.length-1?"Klepnutím přejdete na další bod":"Poslední bod tréninku"}</span></div>`;
   el.classList.add("on");
 }
 
@@ -1409,7 +1420,7 @@ function renderDetail(id){
     <p class="muted">${d.aids.length?"Pomůcky: "+esc(d.aids.join(", ")):"Bez pomůcek"}</p>
     ${d.anim?`<div class="tb-prev">${boardPreview(d.anim,"dt")}</div><div class="row"><button class="btn pri" data-act="tb-open" data-id="${d.id}" data-v="2d">▶ Přehrát 2D</button><button class="btn" data-act="tb-open" data-id="${d.id}" data-v="3d">Přehrát 3D</button><button class="btn" data-act="tb-open" data-id="${d.id}" data-v="edit">Upravit v tabuli</button><button class="btn" data-act="tb-print" data-id="${d.id}">Tisk</button><span class="small muted">${d.anim.frames.length} ${d.anim.frames.length<5?"kroky":"kroků"}</span></div>`:""}
     <div><span class="small muted">Složky (cvičení může být ve více)</span><div class="chips" style="margin-top:4px">${S.folders.map(f=>`<button class="chip" data-act="fold-toggle" data-id="${d.id}" data-v="${esc(f)}" aria-pressed="${(d.folders||[]).includes(f)}">${esc(f)}</button>`).join("")||'<span class="muted small">Zatím žádné složky.</span>'}</div></div>
-    ${d.video?`<a class="screen" href="${esc(d.video)}" target="_blank" rel="noopener"><span><i>▶</i>${({YouTube:"Pustit video",Instagram:"Otevřít na Instagramu",Facebook:"Otevřít na Facebooku"})[srcOf(d.video)]||"Otevřít odkaz"}</span></a>
+    ${d.video?`<a class="screen" href="${webUrl(d.video)}" target="_blank" rel="noopener"><span><i>▶</i>${({YouTube:"Pustit video",Instagram:"Otevřít na Instagramu",Facebook:"Otevřít na Facebooku"})[srcOf(d.video)]||"Otevřít odkaz"}</span></a>
       <p class="small muted">${srcOf(d.video)==="YouTube"?"V prototypu se video otevře v novém okně. V ostré aplikaci se přehraje přímo tady.":"Otevře se v aplikaci nebo v novém okně. Příspěvky ze soukromých účtů uvidí jen ten, kdo k nim má přístup."}</p>`:`<p class="note">Cvičení zatím nemá odkaz. Vložte adresu z YouTube, Instagramu nebo Facebooku.</p>`}
     <form class="row" id="vid-f" data-id="${d.id}"><input class="inp" id="vid-i" type="url" style="flex:1" placeholder="https://…" value="${esc(d.video||"")}" aria-label="Odkaz na video"><button class="btn">${d.video?"Změnit odkaz":"Uložit odkaz"}</button></form>
     <div class="row"><button class="btn pri" data-act="add" data-id="${d.id}">Přidat do osy</button></div></div>`;
@@ -1449,8 +1460,8 @@ function vShared(){
       <p class="small muted">Oranžově jsou kategorie, kde asistent nemá z čeho vybírat.</p></section>
   </div>
   <section class="card tw"><h2>${ui.folder==="vše"?"Všechna cvičení":"Složka "+esc(ui.folder)}</h2><table style="margin-top:6px"><thead><tr><th>Cvičení</th><th>Kategorie</th><th>Min</th><th>Složky</th><th>Odkaz</th></tr></thead><tbody>
-      ${list.map(d=>`<tr><td><button class="link" data-act="detail" data-id="${d.id}">${esc(d.name)}</button>${d.anim?' <span class="pill ok">animace</span>':""}</td><td><span class="row ${cc(d.cat)}" style="gap:6px;flex-wrap:nowrap"><i class="cdot"></i>${d.cat}</span></td><td class="num">${d.min}</td>
-        <td class="small">${esc((d.folders||[]).join(", "))||'<span class="muted">bez složky</span>'}</td><td class="small">${d.video?`<a href="${esc(d.video)}" target="_blank" rel="noopener">▶ ${srcOf(d.video)}</a>`:'<span class="muted">chybí</span>'}</td></tr>`).join("")||'<tr><td colspan="5" class="muted">Ve složce zatím nic není.</td></tr>'}</tbody></table></section>`;
+      ${list.map(d=>`<tr><td><button class="link" data-act="detail" data-id="${d.id}">${esc(d.name)}</button>${d.anim?' <span class="pill ok">animace</span>':""}</td><td><span class="row ${cc(d.cat)}" style="gap:6px;flex-wrap:nowrap"><i class="cdot"></i>${esc(d.cat)}</span></td><td class="num">${d.min}</td>
+        <td class="small">${esc((d.folders||[]).join(", "))||'<span class="muted">bez složky</span>'}</td><td class="small">${d.video?`<a href="${webUrl(d.video)}" target="_blank" rel="noopener">▶ ${srcOf(d.video)}</a>`:'<span class="muted">chybí</span>'}</td></tr>`).join("")||'<tr><td colspan="5" class="muted">Ve složce zatím nic není.</td></tr>'}</tbody></table></section>`;
 }
 
 /* ---------- Další sekce ---------- */
@@ -2457,7 +2468,7 @@ function dnForm(k,pre){const K=dnKey(k),p=pre||{};return `<form class="grid" dat
     <label class="field" for="dn-bad-${K}">Co nefungovalo<textarea id="dn-bad-${K}">${esc(p.bad||"")}</textarea></label>
     <label class="field" for="dn-ag-${K}">Co zopakovat<textarea id="dn-ag-${K}">${esc(p.again||"")}</textarea></label></div>
   <div class="row"><span class="small muted" id="dnrl-${K}">Hodnocení</span><div class="rate" role="radiogroup" aria-labelledby="dnrl-${K}">${[1,2,3,4,5].map(n=>`<label><input type="radio" name="dnrate-${K}" value="${n}"${n===(p.rate||3)?" checked":""}><span>${n}</span></label>`).join("")}</div>
-    <button class="btn pri">Uložit poznámku</button><button type="button" class="btn" data-act="dn-rec" data-v="${k}">Nadiktovat</button><button type="button" class="btn" data-act="dn-edit0">Zrušit</button></div>
+    <button class="btn pri">Uložit poznámku</button><button type="button" class="btn" data-act="dn-rec" data-v="${esc(k)}">Nadiktovat</button><button type="button" class="btn" data-act="dn-edit0">Zrušit</button></div>
   <p class="note">Zranění a zdravotní stav hráček do poznámky nepatří.</p></form>`;}
 function vDenik(){
   const f=ui.dn,items=dnItems().filter(i=>f.type==="vše"||i.type===f.type).filter(i=>i.type!=="u"||f.focus==="vše"||i.obj.focus===f.focus);
@@ -2471,10 +2482,10 @@ function vDenik(){
       :it.type==="m"?`${o.folderId!=="default"&&S.mfolders.find(x=>x.id===o.folderId)?"Turnaj "+esc(S.mfolders.find(x=>x.id===o.folderId).name)+" · ":""}${dmy(o.date)}`
       :S.matches.filter(m=>m.folderId===o.id).map(m=>`vs ${esc(m.opponent)} ${m.ourScore}:${m.oppScore}`).join(" · ")||"zatím bez zápasů";
     if(edit) body=dnForm(it.k,o.note);
-    else if(o.note) body=dnNoteHtml(o.note)+`<div><button class="btn sm" data-act="dn-edit" data-v="${it.k}">Upravit poznámku</button></div>`;
+    else if(o.note) body=dnNoteHtml(o.note)+`<div><button class="btn sm" data-act="dn-edit" data-v="${esc(it.k)}">Upravit poznámku</button></div>`;
     else if(it.type==="u"&&o.planned) body='<p class="muted">Poznámku půjde zapsat po tréninku.</p>';
-    else body=`<div class="row"><button class="btn sm" data-act="dn-edit" data-v="${it.k}">Napsat poznámku</button><button class="btn sm" data-act="dn-rec" data-v="${it.k}">Nadiktovat</button></div>`;
-    return `<section class="card dncard" id="dn-${K}" style="display:flex;flex-direction:column;gap:10px"><div class="row" style="justify-content:space-between"><h2><span class="pill">${it.type==="u"?"trénink":it.type==="m"?"zápas":"turnaj"}</span> ${esc(it.type==="u"?fmtDate(o.date)+" · "+o.focus:it.type==="m"?fmtDate(o.date)+" · vs "+o.opponent:o.name)}</h2>${meta}</div>
+    else body=`<div class="row"><button class="btn sm" data-act="dn-edit" data-v="${esc(it.k)}">Napsat poznámku</button><button class="btn sm" data-act="dn-rec" data-v="${esc(it.k)}">Nadiktovat</button></div>`;
+    return `<section class="card dncard" id="dn-${esc(K)}" style="display:flex;flex-direction:column;gap:10px"><div class="row" style="justify-content:space-between"><h2><span class="pill">${it.type==="u"?"trénink":it.type==="m"?"zápas":"turnaj"}</span> ${esc(it.type==="u"?fmtDate(o.date)+" · "+o.focus:it.type==="m"?fmtDate(o.date)+" · vs "+o.opponent:o.name)}</h2>${meta}</div>
       <p class="small muted">${sub}</p>${body}</section>`;};
   $("#view").innerHTML=`
   <div class="head"><div><a class="btn sm" href="#trenink" style="margin-bottom:8px">← Zpět na trénink</a><h1>Deník</h1><p class="muted">Poznámky k tréninkům, zápasům a turnajům. Psát i diktovat, třeba v autě cestou domů.</p></div>
@@ -2483,7 +2494,7 @@ function vDenik(){
     <div><h2>Ke kontrole · ${S.drafts.length}</h2><p class="small muted">Nadiktované poznámky. Aplikace je rozdělila do políček a navrhla, kam patří. Nic se neuloží, dokud to nepotvrdíte.</p></div>
     ${S.drafts.map(d=>{const sp=splitVoice(d.text),sg=d.target!=null?d.target:suggest(d);return `<div class="draft">
       <div class="row" style="justify-content:space-between"><span class="small muted">${dmy(d.at.slice(0,10))} ${d.at.slice(11,16)} · ${esc(d.src)}</span>
-        <label class="row small" style="gap:6px">Patří k<select class="inp" data-dt="${d.id}" aria-label="Kam poznámka patří"><option value="">vyberte…</option>${opts.map(i=>`<option value="${i.k}"${i.k===sg?" selected":""}>${esc(dnTitle(i))}</option>`).join("")}</select></label></div>
+        <label class="row small" style="gap:6px">Patří k<select class="inp" data-dt="${d.id}" aria-label="Kam poznámka patří"><option value="">vyberte…</option>${opts.map(i=>`<option value="${esc(i.k)}"${i.k===sg?" selected":""}>${esc(dnTitle(i))}</option>`).join("")}</select></label></div>
       <p>„${esc(d.text)}“</p>
       <div class="grid g3 small"><div><b>Fungovalo</b><p>${esc(sp.ok)||'<span class="muted">nic</span>'}</p></div><div><b>Nefungovalo</b><p>${esc(sp.bad)||'<span class="muted">nic</span>'}</p></div><div><b>Zopakovat</b><p>${esc(sp.again)||'<span class="muted">nic</span>'}</p></div></div>
       <div class="row"><button class="btn sm pri" data-act="dn-ok" data-v="${d.id}">Uložit do deníku</button><button class="btn sm" data-act="dn-fix" data-v="${d.id}">Upravit před uložením</button><button class="btn sm" data-act="dn-drop" data-v="${d.id}">Zahodit</button></div></div>`;}).join("")}
@@ -2649,7 +2660,7 @@ function vDrilly(){
         ${d.broken?'<p class="small" style="color:var(--crit)">Odkaz nefunguje. Popis zůstává.</p>':""}
         <div class="chips">${(d.vf||[]).map(id=>`<span class="pill">${esc(vfName(id))}</span>`).join("")}</div>
         <p class="small muted">Přidal(a) ${esc(TRAINERS[d.owner]||d.owner)} · ${dmy(d.added)}</p>
-        <div class="row">${ytId(d.video)?`<button class="btn sm pri" data-act="vd-play" data-id="${d.id}">▶ Přehrát</button>`:`<a class="btn sm pri" href="${esc(d.video)}" target="_blank" rel="noopener">▶ Otevřít v ${srcOf(d.video)==="odkaz"?"novém okně":srcOf(d.video)}</a>`}
+        <div class="row">${ytId(d.video)?`<button class="btn sm pri" data-act="vd-play" data-id="${d.id}">▶ Přehrát</button>`:`<a class="btn sm pri" href="${webUrl(d.video)}" target="_blank" rel="noopener">▶ Otevřít v ${srcOf(d.video)==="odkaz"?"novém okně":srcOf(d.video)}</a>`}
           <button class="btn sm" data-act="add" data-id="${d.id}">Do tréninku</button><button class="btn sm" data-act="vd-edit" data-id="${d.id}">Upravit</button></div>
       </article>`).join("")||'<p class="card muted">Nic nenalezeno.</p>'}</div>
       <p class="small muted">Ukázkové odkazy vedou na hledání podle štítku, ne na konkrétní video. „Do tréninku“ vloží drill do rozpracovaného tréninku v sekci Trénink.</p>
@@ -2712,7 +2723,7 @@ document.addEventListener("click",e=>{
     vDrilly();toast(f.id?"Video je upravené.":"Video je v archivu kategorie.");}
   else if(a==="vd-play"){const d=drill(id);sheet(`<div class="shead"><div><h2>${esc(d.name)}</h2><p class="muted">${esc(d.desc)}</p></div>${closeBtn}</div>
       <div style="position:relative;aspect-ratio:16/9"><iframe src="https://www.youtube-nocookie.com/embed/${ytId(d.video)}" title="${esc(d.name)}" style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:10px" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
-      <a class="btn" href="${esc(d.video)}" target="_blank" rel="noopener">Otevřít na YouTube</a>`);}
+      <a class="btn" href="${webUrl(d.video)}" target="_blank" rel="noopener">Otevřít na YouTube</a>`);}
 });
 document.addEventListener("input",e=>{const t=e.target,d=t.dataset;
   if(t.id==="vq"){ui.vq=t.value;const pos=t.selectionStart;vDrilly();const i=$("#vq");if(i){i.focus();i.setSelectionRange(pos,pos);}return;}
@@ -3953,7 +3964,7 @@ function renderPick(){
 function arDetailBody(it){
   const b=it.raw||{},li=a=>a&&a.length?`<ul style="margin:4px 0 0;padding-left:20px">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:"";
   return `${it.yt&&LOCAL?`<div style="position:relative;aspect-ratio:16/9;max-height:46vh"><iframe src="https://www.youtube-nocookie.com/embed/${esc(it.yt)}?start=${it.ts}" title="${esc(it.name)}" style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:10px" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>`
-      :it.video?`<a class="screen" href="${esc(it.video)}" target="_blank" rel="noopener"><span><i>▶</i>Pustit video${it.stamp?" od "+esc(it.stamp):""}</span></a><p class="small muted">Tady se video otevře na YouTube od správného času. Na localhostu a v ostré aplikaci se přehraje přímo v okně.</p>`:""}
+      :it.video?`<a class="screen" href="${webUrl(it.video)}" target="_blank" rel="noopener"><span><i>▶</i>Pustit video${it.stamp?" od "+esc(it.stamp):""}</span></a><p class="small muted">Tady se video otevře na YouTube od správného času. Na localhostu a v ostré aplikaci se přehraje přímo v okně.</p>`:""}
     <div class="row" style="gap:5px"><span class="pill">${PARTN[it.part]||""}</span>${it.topics.map(t=>`<span class="pill">${TOPICN[t]||t}</span>`).join("")}${u13Pill(it.u13)}<span class="pill num">${it.min} min</span></div>
     ${it.desc?`<p><b>Cíl:</b> ${esc(it.desc)}</p>`:""}${b.organization?`<p><b>Organizace:</b> ${esc(b.organization)}</p>`:""}
     ${b.execution&&b.execution.length?`<div><b>Provedení</b>${li(b.execution)}</div>`:""}${b.coachingPoints&&b.coachingPoints.length?`<div><b>Na co dbát</b>${li(b.coachingPoints)}</div>`:""}
@@ -4015,7 +4026,7 @@ function mbBody(){
       <div class="chips"><button class="chip" data-act="mb-fav" aria-pressed="${P.src==="fav"}">★ jen oblíbená</button>${host?"":`<button class="chip" data-act="mb-fresh" aria-pressed="${P.fresh}">bez použitých za 14 dní</button>`}</div>
       <p class="small muted">Vyhovuje ${L.count} cvičení${host?" z archivu":""}.</p>${groupsHTML(L,P,{mobile:true,host})}</div>`;}
   if(M.tab==="plan"){const t=todayIso(),us=mbUnits(),next=us.filter(u=>u.date>=t),past=us.filter(u=>u.date<t).slice(-3).reverse();
-    const row=u=>`<button class="mb-row" data-act="mb-unit" data-id="${u.id}"><span class="mb-d"><b>${esc(fmtDate(u.date))}</b>${u.time?esc(u.time):""}</span><span style="flex:1;min-width:0"><b>${esc(u.focus||"trénink")}</b><span class="small muted">${(u.drills||[]).length} cvičení${u.att?` · docházka ${u.att.length}`:u.date<t?" · chybí docházka":""}</span></span><span aria-hidden="true">›</span></button>`;
+    const row=u=>`<button class="mb-row" data-act="mb-unit" data-id="${esc(u.id)}"><span class="mb-d"><b>${esc(fmtDate(u.date))}</b>${u.time?esc(u.time):""}</span><span style="flex:1;min-width:0"><b>${esc(u.focus||"trénink")}</b><span class="small muted">${(u.drills||[]).length} cvičení${u.att?` · docházka ${u.att.length}`:u.date<t?" · chybí docházka":""}</span></span><span aria-hidden="true">›</span></button>`;
     const draft=total()&&!next.some(u=>u.date===p.date)?`<button class="mb-row" data-act="mb-tab" data-v="tren"><span class="mb-d"><b>${esc(fmtDate(p.date))}</b>${esc(p.start)}</span><span style="flex:1;min-width:0"><b>${esc(p.focus)}</b><span class="small muted">${allItems().length} cvičení · rozpracovaný, neuložený</span></span><span aria-hidden="true">›</span></button>`:"";
     return mbHead("Plán","stejný kalendář jako ve velké aplikaci")+`<div class="mb-scroll"><h3>Čeká nás</h3>${draft}${next.map(row).join("")||(draft?"":'<p class="empty">Žádný naplánovaný trénink.</p>')}
       <button class="btn pri" data-act="mb-new">+ Nový trénink</button><h3>Poslední</h3>${past.map(row).join("")||'<p class="empty">Zatím nic.</p>'}</div>`;}
@@ -4031,7 +4042,7 @@ function mbBody(){
   if(M.tab==="hala"){const items=allItems();if(!items.length) return mbHead("Hala")+`<div class="mb-scroll"><p class="empty">Trénink je prázdný. Přidejte cvičení v záložce Trénink.</p></div>`;
     M.hall=Math.max(0,Math.min(M.hall,items.length-1));const it=items[M.hall],d=drill(it.drillId);let t=startMin();for(let i=0;i<M.hall;i++) t+=items[i].min;
     return mbHead("Hala",`${M.hall+1} / ${items.length}`)+`<div class="mb-scroll mb-hall"><span class="k">${esc(it.phase)} · ${hm(t)} · ${it.min} min</span><span class="n">${esc(d.name)}</span><span>${esc(d.desc)}</span>
-      <span class="muted">${d.aids.length?"Pomůcky: "+esc(d.aids.join(", ")):"Bez pomůcek"}</span>${d.video?`<a class="btn" href="${esc(d.video)}" target="_blank" rel="noopener" style="text-decoration:none;align-self:start">▶ Pustit video</a>`:""}
+      <span class="muted">${d.aids.length?"Pomůcky: "+esc(d.aids.join(", ")):"Bez pomůcek"}</span>${d.video?`<a class="btn" href="${webUrl(d.video)}" target="_blank" rel="noopener" style="text-decoration:none;align-self:start">▶ Pustit video</a>`:""}
       <div class="row" style="margin-top:auto;justify-content:space-between"><button class="btn" data-act="mb-hall" data-v="-1"${M.hall===0?" disabled":""}>← Zpět</button><button class="btn pri" data-act="mb-hall" data-v="1"${M.hall>=items.length-1?" disabled":""}>Další →</button></div></div>`;}
   if(M.tab==="po"){const u=mbPostUnit();if(!u) return mbHead("Po tréninku")+`<div class="mb-scroll"><p class="empty">Zatím žádný odtrénovaný trénink.</p></div>`;
     const ps=teamPlayers().slice().sort((a,b)=>(+a.num||99)-(+b.num||99)),att=M.att&&M.attFor===u.id?M.att:(M.att=(u.att||ps.map(x=>x.id)).slice(),M.attFor=u.id,M.att),N=M.note;
@@ -4061,7 +4072,21 @@ function takeMobileRequest(){
   ui.mobileRequest = null;
   return request;
 }
-function saveMobileUnit(entry, exercises){
+// Kalendář v Coach Pro se ptá plánovač, aby trénink smazaný na Disku nezmizel pod rukama
+function hasMobilePlan(id){return S.units.some(u=>u.planned&&u.mobilePlan?.id===id);}
+/* Trénink mohl na sdílený Disk uložit kdokoli, kdo zná odkaz na aplikaci. Do kalendáře se dostane
+   jen to, co má tvar tréninku, jinak by v aplikaci mohl spustit cizí kód nebo ji shodit. */
+function cleanMobilePlan(plan){
+  const text=v=>["string","number"].includes(typeof v)?String(v):"", list=v=>Array.isArray(v)?v:[];
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(text(plan?.date)))throw new Error("Trénink nemá platné datum.");
+  return {...plan,id:text(plan.id),name:text(plan.name),time:/^\d{1,2}:\d{2}$/.test(text(plan.time))?plan.time:"",
+    target:Number(plan.target)||0,minutes:Number(plan.minutes)||0,focus:text(plan.focus),
+    blocks:list(plan.blocks).filter(b=>b&&typeof b==="object").map(b=>({...b,name:text(b.name)||"Blok",
+      items:list(b.items).filter(i=>i?.drill&&typeof i.drill==="object").map(i=>({...i,duration:Number(i.duration)||0,notes:text(i.notes),
+        drill:{...i.drill,title:text(i.drill.title)||"Cvičení",equipment:list(i.drill.equipment).filter(x=>typeof x==="string")}}))}))};
+}
+function saveMobileUnit(entry, exercises, quiet=false){
+  entry = cleanMobilePlan(entry);
   const previous = S.units.find(unit => unit.mobilePlan?.id === entry.id);
   if(previous && !previous.planned) throw new Error("Odtrénovaný trénink už nelze přepsat.");
   const id = previous?.id || "mobile-" + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+uid());
@@ -4069,9 +4094,11 @@ function saveMobileUnit(entry, exercises){
   const drills = [];
   for(const item of exercises){
     const key = "mob-" + encodeURIComponent(item.sourceId);
-    archive[key] = {id:key, name:item.name, cat:item.cat || "Ostatní", min:item.minutes,
-      aids:item.aids, desc:item.description, video:item.video, tags:[], folders:[]};
-    phases[item.phase].push([key, item.minutes]);
+    const minutes = Number(item.minutes) || 0;
+    archive[key] = {id:key, name:String(item.name || "Cvičení"), cat:String(item.cat || "Ostatní"), min:minutes,
+      aids:(Array.isArray(item.aids) ? item.aids : []).filter(x=>typeof x==="string"), desc:item.description,
+      video:/^https?:\/\//i.test(item.video || "") ? item.video : "", tags:[], folders:[]};
+    phases[item.phase].push([key, minutes]);
     drills.push(key);
   }
   const unit = {...previous, id, date:entry.date, time:entry.time, dur:entry.target || entry.minutes,
@@ -4080,6 +4107,7 @@ function saveMobileUnit(entry, exercises){
   const units = previous ? S.units.map(u => u === previous ? unit : u) : [...S.units, unit];
   localStorage.setItem(KEY, JSON.stringify({...S, units, arc:archive}));
   Object.assign(S, {units, arc:archive});
+  if(quiet)return;
   const [year, month] = entry.date.split("-").map(Number);
   ui.month = {y:year, m:month-1};
   ui.day = entry.date;
