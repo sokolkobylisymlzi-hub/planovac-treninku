@@ -2738,16 +2738,46 @@ const dvTabs=cur=>`<div class="seg2">${[["videos","Archiv videí"],["shared","Sd
 let FDEFS=null;
 const fLabel=(key,id)=>{const d=(FDEFS||[]).find(x=>x.key===key);const o=d&&d.options.find(x=>x.id===id);return o?(o.short||o.label):id;};
 const tsSec=b=>{if(b.timestampSeconds) return +b.timestampSeconds;const t=String(b.timestamp||"").trim();if(/^\d+s$/.test(t)) return +t.slice(0,-1);const p=t.split(":").map(Number);if(p.some(isNaN)) return 0;return p.reduce((a,x)=>a*60+x,0);};
-function catOf(b){const f=b.facets||{},pm={warmup:"rozcvička",fitness:"kondice",game:"hry"},tm={passing:"přihrávky",shooting:"střelba","1v1":"útok",combo:"útok",fastbreak:"útok",defense:"obrana",coordination:"rozcvička",goalkeeper:"brankář"};
-  return pm[f.part]||tm[(f.topics||[])[0]]||"útok";}
+const ARCHIV_DATA_URL="https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec";
+function catOf(b){const f=b.facets||{},pm={warmup:"rozcvička",fitness:"kondice",game:"hry"},tm={passing:"přihrávky",shooting:"střelba","1v1":"útok",combo:"útok",fastbreak:"útok",powerplay:"útok",def_system:"obrana",dribbling:"útok",defense:"obrana",coordination:"rozcvička",goalkeeper:"brankář"},fm={defense:"obrana",fitness:"kondice",nonhandball:"hry",attack:"útok"};
+  return pm[f.part]||tm[(f.activities||[])[0]]||tm[(f.topics||[])[0]]||fm[(f.focus||[])[0]]||"útok";}
 const phaseOf=b=>({warmup:"warm",cooldown:"end"})[(b.facets||{}).part]||"main";
+const drillHasTopic=(f,t)=>!t||(f.activities||[]).includes(t)||(f.topics||[]).includes(t)||(f.focus||[]).includes(t);
+const semTopicDef=()=>((FDEFS||[]).find(x=>x.key==="activities")||(FDEFS||[]).find(x=>x.key==="topics")||null);
+const semTopicKey=()=>{const d=semTopicDef();return d?d.key:"topics";};
+function groupCloudDrills(data){
+  const bySem=new Map();
+  for(const d of (data.drills||[])){
+    if(!d||d.section==="school") continue;
+    const sid=d.seminarId||"custom-created";
+    if(!bySem.has(sid)){
+      const ytM=String(d.videoUrl||"").match(/(?:youtu\.be\/|v=)([\w-]{6,})/);
+      bySem.set(sid,{id:sid,title:d.seminarTitle||"Seminář",presenter:d.seminarPresenter||"",organization:"",sourceUrl:d.videoUrl||"",youtubeId:ytM?ytM[1]:"",duration:"",description:"",topicCategory:"",builtin:false,block:false,drills:[]});
+    }
+    const s=bySem.get(sid);
+    const localId=String(d.id||"").includes("--")?String(d.id).split("--").slice(1).join("--"):String(d.id||"");
+    s.drills.push({...d,id:localId||d.id,timestampSeconds:d.videoStart||0});
+  }
+  return [...bySem.values()];
+}
 async function loadSem(force){
   if(ui.sem&&!force) return;
   ui.sem={loading:true};if(ui.dv==="seminars"&&route()==="drilly") vSeminars();
   try{const [r,f]=await Promise.all([fetch("/api/seminare",{cache:"no-store"}),fetch("/api/facets",{cache:"no-store"})]);
     if(!r.ok) throw new Error((await r.json().catch(()=>({}))).error||"Server neodpověděl.");
     const d=await r.json();FDEFS=f.ok?await f.json():[];ui.sem={data:d.seminars,updatedAt:d.updatedAt};}
-  catch(e){ui.sem={data:ARC_SNAP.seminars,updatedAt:null,snap:true};FDEFS=ARC_SNAP.facets;}
+  catch(e){
+    try{
+      const r2=await fetch(ARCHIV_DATA_URL,{cache:"no-store"});
+      if(!r2.ok) throw new Error("HTTP "+r2.status);
+      const data=await r2.json();
+      if(!Array.isArray(data.drills)||!data.drills.length) throw new Error("Prázdný archiv");
+      FDEFS=Array.isArray(data.facetDefs)?data.facetDefs:ARC_SNAP.facets;
+      ui.sem={data:groupCloudDrills(data),updatedAt:data.updatedAt||data.exportedAt||null,cloud:true};
+    }catch(_){
+      ui.sem={data:ARC_SNAP.seminars,updatedAt:null,snap:true};FDEFS=ARC_SNAP.facets;
+    }
+  }
   pickCache=null;const rr=route();if(ui.dv==="seminars"&&rr==="drilly") vSeminars();else if(rr==="trenink") renderPick();else if(rr==="mobil") vMobil();
 }
 function semDrill(s,b){
@@ -2759,17 +2789,17 @@ function semDrill(s,b){
 function vSeminars(){
   if(!ui.sem){loadSem();return;}
   const st=ui.sem,F=ui.sf||(ui.sf={q:"",part:"",topic:"",u13:"",view:"sem"});
-  const head=`<div class="head"><div><h1>Drilly</h1><p class="muted">Archiv cvičení a seminářů, jen házená. Coach ho jen čte, nic v něm nemění. ${st.snap?"Teď je vidět snímek ze 16. 11.; na localhostu se čte živě.":"Načteno živě z počítače."}</p></div><div class="row">${dvTabs("seminars")}<button class="btn" data-act="sem-reload">Načíst znovu</button></div></div>`;
+  const head=`<div class="head"><div><h1>Drilly</h1><p class="muted">Archiv cvičení a seminářů, jen házená. Coach ho jen čte, nic v něm nemění. ${st.snap?"Teď je vidět záložní snímek; na internetu nebo localhostu se čte živě.":st.cloud?"Načteno živě z Google Disku (včetně ručních úprav z Archivu).":"Načteno živě z počítače."}</p></div><div class="row">${dvTabs("seminars")}<button class="btn" data-act="sem-reload">Načíst znovu</button></div></div>`;
   if(st.loading){$("#view").innerHTML=head+'<p class="card muted">Načítám semináře…</p>';return;}
   if(st.error){$("#view").innerHTML=head+`<div class="note">Semináře se nepodařilo načíst. Fungují jen v prototypu spuštěném přes <b>Spustit_prototyp.bat</b> na localhostu, ne na claude.ai. Složka Archiv cvičení musí ležet vedle složky Coach Pro 2.0.<br><span class="small muted">${esc(st.error)}</span></div>`;return;}
-  const q=norm(F.q.trim()),match=b=>{const f=b.facets||{};return (!F.part||f.part===F.part)&&(!F.topic||(f.topics||[]).includes(F.topic))&&(!F.u13||f.u13===F.u13);};
+  const q=norm(F.q.trim()),match=b=>{const f=b.facets||{};return (!F.part||f.part===F.part)&&drillHasTopic(f,F.topic)&&(!F.u13||f.u13===F.u13);};
   const blocks=st.data.flatMap(s=>s.drills.map(b=>({s,b}))).filter(({s,b})=>match(b)&&(!q||norm(s.title+" "+s.presenter+" "+b.title+" "+(b.objective||"")).includes(q)));
   const sems=st.data.filter(s=>blocks.some(x=>x.s===s)||(!F.part&&!F.topic&&!F.u13&&(!q||norm(s.title+" "+s.presenter).includes(q))));
   const chips=(key,cur,fk)=>{const d=(FDEFS||[]).find(x=>x.key===key);if(!d) return "";return `<div class="chips"><span class="small muted">${esc(d.label)}:</span><button class="chip" data-act="sf" data-k="${fk}" data-v="" aria-pressed="${!cur}">vše</button>${d.options.map(o=>`<button class="chip" data-act="sf" data-k="${fk}" data-v="${o.id}" aria-pressed="${cur===o.id}">${esc(o.short||o.label)}</button>`).join("")}</div>`;};
   const used=b=>S.drills.some(x=>x.src&&x.src.block===b.id);
   const bcard=({s,b})=>`<article class="vcard"><div class="row" style="justify-content:space-between"><span class="pill">${esc(b.timestamp||"")}</span><span class="row ${cc(catOf(b))} small" style="gap:5px"><i class="cdot"></i>${catOf(b)} · ${b.durationMinutes||"?"} min</span></div>
     <h3>${esc(b.title)}</h3><p class="small">${esc(b.objective||"")}</p>
-    <div class="chips">${b.facets&&b.facets.part?`<span class="pill">${esc(fLabel("part",b.facets.part))}</span>`:""}${(b.facets&&b.facets.topics||[]).map(t=>`<span class="pill">${esc(fLabel("topics",t))}</span>`).join("")}${b.facets&&b.facets.u13?`<span class="pill ${b.facets.u13==="yes"?"ok":b.facets.u13==="older"?"warn":""}">U13: ${esc(fLabel("u13",b.facets.u13))}</span>`:""}</div>
+    <div class="chips">${b.facets&&b.facets.part?`<span class="pill">${esc(fLabel("part",b.facets.part))}</span>`:""}${(b.facets&&b.facets.focus||[]).map(t=>`<span class="pill">${esc(fLabel("focus",t))}</span>`).join("")}${(b.facets&&(b.facets.activities||b.facets.topics)||[]).map(t=>`<span class="pill">${esc(fLabel((b.facets.activities?"activities":"topics"),t))}</span>`).join("")}${b.facets&&b.facets.u13?`<span class="pill ${b.facets.u13==="yes"?"ok":b.facets.u13==="older"?"warn":""}">U13: ${esc(fLabel("u13",b.facets.u13))}</span>`:""}</div>
     <p class="small muted">${esc(s.title)} · ${esc(s.presenter||"")}</p>
     <div class="row"><button class="btn sm pri" data-act="sem-open" data-id="${esc(s.id)}" data-v="${esc(b.id)}">▶ Video a detail</button><button class="btn sm" data-act="sem-add" data-id="${esc(s.id)}" data-v="${esc(b.id)}">Do tréninku</button>
       <button class="btn sm favb" data-act="ar-fav" data-id="${esc(arcKey(s.id,b.id))}" aria-pressed="${!!S.fav[arcKey(s.id,b.id)]}">${S.fav[arcKey(s.id,b.id)]?"★ Oblíbené":"☆ Do oblíbených"}</button></div></article>`;
@@ -2777,7 +2807,7 @@ function vSeminars(){
   <section class="card" style="display:flex;flex-direction:column;gap:8px">
     <div class="row"><input class="inp" id="sq" type="search" style="flex:1;min-width:200px" placeholder="Hledat v seminářích a cvičeních" value="${esc(F.q)}" aria-label="Hledat v seminářích">
       <div class="seg2"><button data-act="sv" data-v="sem" aria-pressed="${F.view==="sem"}">Semináře (${sems.length})</button><button data-act="sv" data-v="blocks" aria-pressed="${F.view==="blocks"}">Cvičení (${blocks.length})</button></div></div>
-    ${chips("part",F.part,"part")}${chips("topics",F.topic,"topic")}${chips("u13",F.u13,"u13")}</section>
+    ${chips("part",F.part,"part")}${chips(semTopicKey(),F.topic,"topic")}${chips("u13",F.u13,"u13")}</section>
   ${F.view==="sem"?`<div class="vgrid">${sems.map(s=>{const n=blocks.filter(x=>x.s===s).length;return `<article class="vcard" data-act="sem-open" data-id="${esc(s.id)}" role="button" tabindex="0" style="cursor:pointer">
       <div class="row" style="justify-content:space-between"><span class="pill src" style="--h:5">YouTube</span><span class="small muted">${esc(s.duration||"")}</span></div>
       <h3>${esc(s.title)}</h3><p class="small muted">${esc(s.presenter||"")}${s.organization?" · "+esc(s.organization):""}</p><p class="small">${esc((s.description||"").slice(0,150))}${(s.description||"").length>150?"…":""}</p>
@@ -2796,6 +2826,7 @@ function semSheet(sid,bid){
         <span class="row" style="gap:8px">${LOCAL?`<button class="btn sm" data-act="sem-jump" data-id="${esc(s.id)}" data-v="${esc(b.id)}" title="Pustit video od tohoto místa">▶ ${esc(b.timestamp||"0:00")}</button>`:`<a class="btn sm" style="text-decoration:none" href="https://www.youtube.com/watch?v=${esc(b.youtubeId||s.youtubeId)}&t=${tsSec(b)}s" target="_blank" rel="noopener" title="Pustit video na YouTube od tohoto místa">▶ ${esc(b.timestamp||"0:00")}</a>`}<b>${esc(b.title)}</b></span>
         <span class="row ${cc(catOf(b))} small" style="gap:5px"><i class="cdot"></i>${catOf(b)} · ${b.durationMinutes||"?"} min</span></summary>
       <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px" class="small">
+        ${b.coachNote?`<p><b>Poznámka trenéra:</b> ${esc(b.coachNote)}</p>`:""}
         ${b.objective?`<p><b>Cíl:</b> ${esc(b.objective)}</p>`:""}${b.organization?`<p><b>Organizace:</b> ${esc(b.organization)}</p>`:""}
         ${b.execution&&b.execution.length?`<div><b>Provedení</b>${li(b.execution)}</div>`:""}${b.coachingPoints&&b.coachingPoints.length?`<div><b>Na co dbát</b>${li(b.coachingPoints)}</div>`:""}
         ${b.commonMistakes&&b.commonMistakes.length?`<div><b>Časté chyby</b>${li(b.commonMistakes)}</div>`:""}${b.progressions&&b.progressions.length?`<div><b>Progrese</b>${li(b.progressions)}</div>`:""}
