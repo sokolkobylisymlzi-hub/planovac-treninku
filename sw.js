@@ -1,5 +1,5 @@
 // Service Worker pro offline provoz Coach Pro / KOby Coach v hale bez signálu.
-const SW_VERSION = '2026-12-25.2';
+const SW_VERSION = '2026-12-27.1';
 const CACHE_NAME = 'koby-coach-shell-' + SW_VERSION;
 const PRECACHE_URLS = [
   './',

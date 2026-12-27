@@ -781,7 +781,7 @@
     <button class="menu-item" onclick="reloadDrills()">🔄 Načíst nejnovější cvičení
       <small>Stáhne aktuální archiv z Google Drive</small></button>
     <button class="menu-item" onclick="refreshAppAndDrills()">📲 Obnovit aplikaci a stáhnout nová cvičení
-      <small id="app-version-info">Verze 2026-12-25.2 · kontroluji offline režim…</small></button>
+      <small id="app-version-info">Verze 2026-12-27.1 · kontroluji offline režim…</small></button>
     <input type="file" id="restore-file" accept=".json,application/json" style="display:none" onchange="restoreMyData(this)" />
    </div>
   </div>
@@ -827,7 +827,7 @@ const CACHE_KEY   = 'mobile_drills_cache_v1';
 const LIB_KEY         = 'mobile_library_v1';      // uložené tréninky v telefonu
 const META_KEY        = 'mobile_current_meta_v1'; // název/datum rozpracovaného tréninku
 const CLOUD_PLANS_KEY = 'mobile_cloud_plans_v1';  // mezipaměť sdílených plánů na Disku
-const APP_VERSION     = '2026-12-25.2';
+const APP_VERSION     = '2026-12-27.1';
 const IDB_NAME        = 'koby_coach_idb_v1';
 const IDB_STORE       = 'kv';
 const FILTER_FACET_KEYS = ['focus', 'activities', 'topics', 'posts', 'groups', 'form', 'zone', 'u13'];
@@ -4368,11 +4368,154 @@ function toast(msg, ms = 2000) {
 }
 
 
-// Adaptér pro KOby Coach načtený uvnitř Coach Pro na stejné lokální adrese.
+// === COACH-PRO-ADAPTER-START ===
+// Adaptér pro KOby Coach načtený uvnitř Coach Pro i při samostatném otevření na webu.
+(function () {
+  function safeParentHostname() {
+    try { return parent !== window ? parent.location.hostname : location.hostname; }
+    catch { return location.hostname; }
+  }
+  const hostName = safeParentHostname();
+  const isLocalHost = /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hostName);
+
+  function getPersonalSyncKey() {
+    try {
+      const fromParent = parent !== window ? parent.localStorage.getItem('coachpro2-sven-key') : null;
+      if (fromParent && fromParent.trim()) return fromParent.trim();
+    } catch {}
+    try {
+      return (localStorage.getItem('coachpro2-sven-key') || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function hasPersonalCloudAccess() {
+    return isLocalHost || Boolean(getPersonalSyncKey());
+  }
+
+  window.__coachProHasCloudAccess = hasPersonalCloudAccess;
+
+  function applyMenuAccessState() {
+    const allowed = hasPersonalCloudAccess();
+    const queueBtn = document.querySelector('#menu-main button[onclick*="openQueueForm"]');
+    if (queueBtn) queueBtn.style.display = allowed ? '' : 'none';
+    const libBtn = document.querySelector('#menu-main button[onclick*="openLibrary"]');
+    if (libBtn && libBtn.firstChild) {
+      libBtn.firstChild.textContent = allowed
+        ? '📚 Uložené tréninky (mobil + Disk)\n      '
+        : '📚 Moje uložené tréninky\n      ';
+    }
+  }
+
+  // Ochrana soukromého Google Disku a fronty videí na veřejném webu:
+  // bez osobního kódu si ostatní trenéři ukládají tréninky bezpečně jen do svého zařízení.
+  if (typeof loadCloudPlans === 'function') {
+    const origLoadCloudPlans = loadCloudPlans;
+    loadCloudPlans = async function (silent) {
+      if (!hasPersonalCloudAccess()) {
+        cloudPlans = [];
+        cloudPlansState = { loading: false, error: '' };
+        try { if (typeof CLOUD_PLANS_KEY === 'string') lsSet(CLOUD_PLANS_KEY, '[]'); } catch {}
+        if (document.getElementById('menu-lib')?.style.display === 'block') renderLibrary();
+        return;
+      }
+      return origLoadCloudPlans.call(this, silent);
+    };
+  }
+
+  if (typeof syncPlanToCloud === 'function') {
+    const origSyncPlanToCloud = syncPlanToCloud;
+    syncPlanToCloud = async function (entry) {
+      if (!hasPersonalCloudAccess()) return '';
+      return origSyncPlanToCloud.call(this, entry);
+    };
+  }
+
+  if (typeof deleteFromDisk === 'function') {
+    const origDeleteFromDisk = deleteFromDisk;
+    deleteFromDisk = async function (id) {
+      if (!hasPersonalCloudAccess()) return;
+      return origDeleteFromDisk.call(this, id);
+    };
+  }
+
+  if (typeof saveTraining === 'function') {
+    const origSaveTraining = saveTraining;
+    saveTraining = async function (silent, pushCloud) {
+      if (!hasPersonalCloudAccess()) {
+        if (!blocks.length && !meta.date) { if (!silent) toast('Plán je prázdný'); return; }
+        const res = await origSaveTraining.call(this, true, false);
+        if (!silent) {
+          render();
+          toast('💾 Uloženo do mých tréninků (zůstává i na další sezóny)');
+        }
+        return res;
+      }
+      return origSaveTraining.call(this, silent, pushCloud);
+    };
+  }
+
+  if (typeof openQueueForm === 'function') {
+    const origOpenQueueForm = openQueueForm;
+    openQueueForm = function (prefillUrl, prefillNote) {
+      if (!hasPersonalCloudAccess()) {
+        toast('Pro odeslání do vlastní fronty na PC zadejte osobní kód v Nastavení.');
+        return;
+      }
+      return origOpenQueueForm.call(this, prefillUrl, prefillNote);
+    };
+  }
+
+  if (typeof renderLibrary === 'function') {
+    const origBaseRenderLibrary = renderLibrary;
+    renderLibrary = function () {
+      origBaseRenderLibrary.call(this);
+      applyMenuAccessState();
+      if (hasPersonalCloudAccess()) return;
+      const el = document.getElementById('menu-lib');
+      if (!el) return;
+      // Skrýt tlačítko obnovení Disku a tlačítka pro nahrání na cizí soukromý Disk
+      el.querySelectorAll('button[onclick*="loadCloudPlans"], button[onclick*="pushLocalPlanToCloud"]').forEach(btn => btn.remove());
+      const divs = [...el.querySelectorAll(':scope > div')];
+      for (let i = 0; i < divs.length; i++) {
+        const d = divs[i];
+        const txt = d.textContent || '';
+        if (txt.includes('Sdílené na Google Disku')) {
+          d.style.display = 'none';
+          const next = divs[i + 1];
+          if (next && (next.classList.contains('menu-sub') || next.classList.contains('lib-item'))) {
+            next.style.display = 'none';
+          }
+        } else if (txt.includes('Uložené v tomto telefonu')) {
+          d.textContent = d.textContent.replace(/📱\s*Uložené v tomto telefonu/i, '📚 Moje uložené tréninky v tomto zařízení (zůstávají i na další sezóny)');
+        }
+      }
+      // Aktualizovat počet v nadpisu knihovny
+      const h3 = el.querySelector('h3');
+      if (h3 && Array.isArray(library)) {
+        const count = library.filter(entry => entry?.section !== 'school').length;
+        h3.textContent = `📚 Moje tréninky (${count})`;
+      }
+    };
+  }
+
+  if (typeof openMenu === 'function') {
+    const origOpenMenu = openMenu;
+    openMenu = function () {
+      applyMenuAccessState();
+      return origOpenMenu.apply(this, arguments);
+    };
+  }
+
+  setTimeout(applyMenuAccessState, 0);
+})();
+
 if (parent !== window && typeof parent.saveMobileUnit === 'function') {
   const isLocalHost = /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(parent.location.hostname);
   const trainerMode = Boolean(parent.COACH_ONLINE_MODE) || new URLSearchParams(parent.location.search).has('trener') || (parent.location.protocol !== 'file:' && !isLocalHost);
   const isHandball = entry => entry?.section !== 'school';
+  const hasCloudAccess = () => typeof window.__coachProHasCloudAccess === 'function' ? window.__coachProHasCloudAccess() : isLocalHost;
   const embeddedStyle = document.createElement('style');
   embeddedStyle.textContent = '#section-tabs { display: none !important; }';
   document.head.append(embeddedStyle);
@@ -4383,7 +4526,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
       const originalLoadDrills = loadDrills;
       loadDrills = async function () {
         try {
-          const response = await fetch('/api/mobile-drills', {cache:'no-store'});
+          const response = await fetch('/api/mobile-drills', { cache: 'no-store' });
           if (!response.ok) throw new Error('HTTP ' + response.status);
           const data = await response.json();
           if (!Array.isArray(data.drills) || !data.drills.length) throw new Error('Archiv je prázdný.');
@@ -4402,7 +4545,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
   }
   const loadArchiveDrills = setDrills;
   setDrills = function (data, fromCache) {
-    loadArchiveDrills({...data, drills:(data.drills || []).filter(isHandball)}, fromCache);
+    loadArchiveDrills({ ...data, drills: (data.drills || []).filter(isHandball) }, fromCache);
     refreshCoachVideos();
   };
   const drawLibrary = renderLibrary;
@@ -4529,7 +4672,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
     calendarButton.textContent = 'Uložit do kalendáře Coach Pro';
     calendarButton.setAttribute('onclick', 'saveToCoachCalendar()');
     if (saveButton) {
-      saveButton.textContent = 'Uložit do knihovny a na Disk';
+      saveButton.textContent = hasCloudAccess() ? 'Uložit do knihovny a na Disk' : 'Uložit do mých tréninků';
       saveButton.className = 'btn btn-surface btn-sm';
       saveButton.before(calendarButton);
     } else template.content.append(calendarButton);
@@ -4550,17 +4693,17 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
   const calendarExercises = list => list.flatMap(block => {
     const part = guessPart(block.name);
     const phase = part === 'warmup' ? 'warm' : part === 'cooldown' ? 'end' : 'main';
-    return block.items.map(({drill, duration}) => ({
-      phase, sourceId:drill.id, name:drill.title, cat:drill.category,
-      minutes:duration, aids:drill.equipment || [],
-      description:[drill.objective, drill.organization].filter(Boolean).join('\n'),
-      video:videoLink(drill)
+    return block.items.map(({ drill, duration }) => ({
+      phase, sourceId: drill.id, name: drill.title, cat: drill.category,
+      minutes: duration, aids: drill.equipment || [],
+      description: [drill.objective, drill.organization].filter(Boolean).join('\n'),
+      video: videoLink(drill),
     }));
   });
   inCalendar = id => parent.hasMobilePlan(id);
   updateCalendar = plan => {
     if (!plan.date || !parent.hasMobilePlan(plan.id)) return;
-    try { parent.saveMobileUnit({...plan, minutes:planMinutes(plan.blocks)}, calendarExercises(plan.blocks), true); }
+    try { parent.saveMobileUnit({ ...plan, minutes: planMinutes(plan.blocks) }, calendarExercises(plan.blocks), true); }
     catch (error) { console.warn('Kalendář se nepodařilo doplnit:', error); }
   };
 
@@ -4573,7 +4716,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
     try {
       await saveTraining(true);
       const entry = library.find(plan => plan.id === meta.libId);
-      parent.saveMobileUnit({...entry, minutes:planMinutes(blocks)}, calendarExercises(blocks));
+      parent.saveMobileUnit({ ...entry, minutes: planMinutes(blocks) }, calendarExercises(blocks));
     } catch (error) {
       toast('Trénink se do kalendáře neuložil. ' + error.message);
     }
@@ -4610,6 +4753,7 @@ if (parent !== window && typeof parent.saveMobileUnit === 'function') {
   }, 0);
 }
 
+// === COACH-PRO-ADAPTER-END ===
 </script>
 </body>
 </html>

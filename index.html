@@ -604,8 +604,9 @@ body:has(.match-live) main{padding-bottom:4px}
 <header class="top">
   <div class="top-row">
     <div class="brand"><i></i>COACH PRO <span>2.0</span></div>
-    <span class="pill warn">Prototyp · vymyšlená data</span>
+    <span class="pill warn" id="proto-pill">Prototyp · vymyšlená data</span>
     <div class="grow"></div>
+    <a class="btn sm" id="mode-switch" href="./" hidden>Mobilní přehled</a>
     <button class="btn sm" id="theme" data-act="theme">Tmavý režim</button>
     <label class="field" for="cat-sel" style="flex-direction:row;align-items:center;gap:8px">Kategorie
       <select id="cat-sel"><option>Mladší žákyně</option><option disabled>Mini (jen administrátor)</option><option disabled>Starší žákyně (jen administrátor)</option></select>
@@ -687,7 +688,7 @@ const fresh=()=>({folders:Object.keys(FOLD0),drills:JSON.parse(JSON.stringify(DR
   chat:[{who:"as",text:"Řekněte, co potřebujete. Třeba: potřebuju dvě cvičení na rychlý útok."}]});
 let S=fresh();
 try{const raw=localStorage.getItem(KEY); if(raw){const o=JSON.parse(raw); if(o&&o.plan&&o.drills&&o.units) S=Object.assign(fresh(),o);}}catch(e){}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}if(typeof scheduleAssistantSync==="function")scheduleAssistantSync();};
 let ui={dn:{type:"vše",focus:"vše"},dnEdit:null,dnGo:null,q:"",cat:"vše",phase:"main",denik:"vše",hall:0,folder:"vše",month:{y:2026,m:10},day:"2026-11-19"};
 
 /* ---------- pomocné ---------- */
@@ -715,7 +716,8 @@ function toast(t){const el=$("#toast");el.textContent=t;el.classList.add("on");c
 function attendance(pid){
   const past=S.units.filter(u=>Array.isArray(u.att)); if(!past.length) return {n:0,of:0,pct:null};
   if(pid!=null){const n=past.filter(u=>u.att.includes(pid)).length;return {n,of:past.length,pct:Math.min(100,Math.round(n/past.length*100))};}
-  const of=past.length*teamPlayers().length,n=past.reduce((a,u)=>a+new Set(u.att).size,0);
+  const of=past.length*teamPlayers().length;if(!of) return {n:0,of:0,pct:null};
+  const n=past.reduce((a,u)=>a+new Set(u.att).size,0);
   return {n,of,pct:Math.min(100,Math.round(n/of*100))};
 }
 function duplicates(){const m={};S.drills.forEach(d=>{(m[norm(d.name)]=m[norm(d.name)]||[]).push(d);});return Object.values(m).filter(g=>g.length>1);}
@@ -733,13 +735,25 @@ const coachMode=isOnlineApp?!new URLSearchParams(location.search).has("plny"):ne
 const SVEN_CLOUD_URL="https://script.google.com/macros/s/AKfycbyja3pSE0Hs1v1RykNJMHsE1Du1a6bk6sLvBrKJcbe_NCMtvLMj5TIuwZ2RUTmkN8W6/exec";
 const SVEN_KEY_STORAGE="coachpro2-sven-key";
 const getSvenKey=()=>{try{return (localStorage.getItem(SVEN_KEY_STORAGE)||"").trim();}catch{return "";}};
+function updateTopBar(){
+  const pill=$("#proto-pill");
+  if(pill){
+    if(S.cleanMode){pill.textContent="Moje data (v tomto prohlížeči)";pill.className="pill ok";}
+    else{pill.textContent=coachMode?"Prototyp":"Prototyp · vymyšlená data";pill.className="pill warn";}
+  }
+  const sw=$("#mode-switch");
+  if(sw){
+    sw.hidden=coachMode||location.protocol==="file:";
+    sw.href=isOnlineApp?"./":"?trener";
+  }
+}
 if(coachMode){
   document.body.classList.add("trainer");
-  document.querySelector(".top-row .pill").textContent="Prototyp";
   $("#phone-sections").hidden=true;
   document.querySelector("label[for=cat-sel]").hidden=true;
   document.querySelector("label[for=cat-sel]").style.display="none";
 }
+updateTopBar();
 let hiddenSections=[];
 try{const stored=JSON.parse(localStorage.getItem(hiddenSectionsKey));if(Array.isArray(stored)) hiddenSections=stored;}catch{}
 function visibleRoutes(){
@@ -851,45 +865,434 @@ async function removeSvenDraftOnServer(id){
   }catch{svenDrafts=svenDrafts.filter(d=>d.id!==id);}
 }
 async function sendSvenFeedback(unit,note){
-  const key=getSvenKey();
-  if(!key||!note||location.protocol==="file:")return;
+  if(!unit||!note||location.protocol==="file:")return;
+  const blocks=coachUnitBlocks(unit);
+  const drills=blocks.flatMap(b=>(b.items||[]).map(i=>i.name)).filter(Boolean);
+  const feedback={
+    unitId:String(unit.id),date:unit.date||"",title:coachUnitName(unit),
+    focus:unit.focus||unit.mobilePlan?.focus||"",drills,
+    rate:Number(note.rate)||0,ok:note.ok||"",bad:note.bad||"",again:note.again||"",
+    updatedAt:new Date().toISOString()
+  };
   try{
-    const blocks=coachUnitBlocks(unit);
-    const drills=blocks.flatMap(b=>(b.items||[]).map(i=>i.name));
+    if(isLocalServer){
+      await fetch("/api/hodnoceni",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({feedback})
+      });
+      return;
+    }
+    const key=getSvenKey();
+    if(!key)return;
     await fetch(SVEN_CLOUD_URL,{
       method:"POST",
       headers:{"Content-Type":"text/plain;charset=utf-8"},
-      body:JSON.stringify({
-        action:"sven-feedback",
-        svenKey:key,
-        feedback:{
-          unitId:unit.id,date:unit.date,title:coachUnitName(unit),
-          focus:unit.focus||unit.mobilePlan?.focus||"",drills,
-          rate:note.rate||0,ok:note.ok||"",bad:note.bad||"",again:note.again||"",
-          updatedAt:new Date().toISOString()
-        }
-      }),
+      body:JSON.stringify({action:"sven-feedback",svenKey:key,feedback}),
       redirect:"follow"
     });
   }catch{}
 }
+function anonPlayer(p){return `#${pnum(p)}${p&&p.year?` (roč. ${p.year})`:""}`;}
+function redactPlayerNames(text){
+  let out=String(text==null?"":text);
+  if(!out)return out;
+  const reps=[];
+  const escRe=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  for(const p of (S.players||[])){
+    const full=String(p?.name||"").trim();
+    if(!full)continue;
+    const tag=`#${pnum(p)}`;
+    reps.push([full,tag]);
+    for(const part of full.split(/\s+/)){
+      const clean=part.replace(/^[„"'(\[]+|[.,;:!?“"')\]\]]+$/g,"");
+      if(clean.length>=3)reps.push([clean,tag]);
+    }
+  }
+  reps.sort((a,b)=>b[0].length-a[0].length);
+  for(const [name,tag] of reps){
+    try{
+      out=out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escRe(name)}(?![\\p{L}\\p{N}])`,"giu"),tag);
+    }catch{
+      out=out.split(name).join(tag);
+    }
+  }
+  return out;
+}
+function buildAssistantMarkdown(){
+  const season=(S.sys&&S.sys.season)||"2026/27";
+  const today=todayIso();
+  const tp=teamPlayers().slice().sort((a,b)=>(+pnum(a)||999)-(+pnum(b)||999));
+  const attAll=attendance();
+  const L=[
+    "# Přehled kategorie pro AI trenéra Svena (bez jmen hráček)",
+    "",
+    `- **Kategorie:** Mladší žákyně (ročníky 2014–2015) · sezóna ${season}`,
+    `- **Aktualizováno:** ${today}`,
+    `- **Stav dat:** ${S.cleanMode?"VLASTNÍ DATA KATEGORIE (zadaná trenérkou)":"UKÁZKOVÁ DATA PROTOTYPU (vymyšlená data pro zkoušku – nezaměňovat se skutečnými zápasy!)"}`,
+    "- **Soukromí dětí:** V přehledu jsou pouze čísla dresů a ročníky narození (žádná jména, příjmení ani osobní poznámky k hráčkám).",
+    "",
+    "## 1. Zásady kategorie",
+    `- **Obvyklá délka tréninku:** ${(S.sys&&S.sys.rules&&S.sys.rules.len)||90} min`,
+    `- **Filtr U13 v archivu:** ${S.sys&&S.sys.rules&&S.sys.rules.u13===false?"vypnutý (všechna cvičení)":"zapnutý (jen vhodná nebo s úpravou)"}`,
+  ];
+  const ruleText=redactPlayerNames((S.sys&&S.sys.rules&&S.sys.rules.text)||"").trim();
+  if(ruleText)L.push(`- **Zásady trenérky:** ${ruleText.replace(/\r?\n/g," ")}`);
+
+  L.push("","## 2. Soupiska a docházka (po číslech dresů)");
+  L.push(`- **Celková docházka týmu:** ${attAll.pct==null?"zatím bez zapsané docházky":`${attAll.pct} % (${attAll.n} z ${attAll.of} účastí)`}`);
+  if(tp.length){
+    for(const p of tp){
+      const pa=pAtt(p.id);
+      L.push(`- ${anonPlayer(p)}: ${pa.of?`${pa.pct} % (${pa.n}/${pa.of} tréninků)`:"zatím bez docházky"}`);
+    }
+  } else {
+    L.push("- Soupiska je zatím prázdná.");
+  }
+
+  L.push("","## 3. Nejbližší plán v kalendáři");
+  const upcomingUnits=(S.units||[]).filter(u=>u.planned||u.date>=today).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,10);
+  const upcomingMatches=(S.matches||[]).filter(m=>m.status==="live"||m.date>=today).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,10);
+  const upcomingFolders=(S.mfolders||[]).filter(f=>f.dateTo>=today||f.dateFrom>=today).sort((a,b)=>String(a.dateFrom||"").localeCompare(String(b.dateFrom||""))).slice(0,5);
+  if(upcomingUnits.length)for(const u of upcomingUnits)L.push(`- Trénink ${u.date}${u.time?" "+u.time:""} · ${u.focus||"bez zaměření"}${u.dur?" ("+u.dur+" min)":""}`);
+  if(upcomingMatches.length)for(const m of upcomingMatches)L.push(`- Zápas ${m.date} · vs ${m.opponent} (${m.status==="live"?"aktivní":"naplánováno"})`);
+  if(upcomingFolders.length)for(const f of upcomingFolders)L.push(`- Turnaj/složka: ${f.name}${f.dateFrom?" ("+f.dateFrom+(f.dateTo&&f.dateTo!==f.dateFrom?" – "+f.dateTo:"")+")":""}`);
+  if(!upcomingUnits.length&&!upcomingMatches.length&&!upcomingFolders.length)L.push("- V kalendáři zatím nejsou žádné nadcházející akce.");
+
+  L.push("","## 4. Odtrénované tréninky, pokrytí témat a body „Co zopakovat“ z Deníku");
+  const attended=(S.units||[]).filter(u=>Array.isArray(u.att)).sort((a,b)=>b.date.localeCompare(a.date));
+  if(attended.length){
+    const cov={};
+    attended.forEach(u=>{const f=u.focus||"bez zaměření";cov[f]=(cov[f]||0)+1;});
+    L.push(`- **Pokrytí témat (${attended.length} tréninků):** ${Object.entries(cov).sort((a,b)=>b[1]-a[1]).map(([k,n])=>`${k}: ${n}×`).join(", ")}`);
+    for(const u of attended.slice(0,8)){
+      const dr=(u.drills||[]).map(id=>drill(id)?.name).filter(Boolean);
+      const head=`- **${u.date} · ${u.focus||"Trénink"}** (docházka ${new Set(u.att).size}/${tp.length}${u.note?`, hodnocení ${u.note.rate||"–"}/5`:""})`;
+      L.push(head);
+      if(dr.length)L.push(`  - Cvičení: ${redactPlayerNames(dr.join(", "))}`);
+      if(u.note){
+        if(u.note.ok&&u.note.ok!=="bez poznámky")L.push(`  - Fungovalo: ${redactPlayerNames(u.note.ok)}`);
+        if(u.note.bad&&u.note.bad!=="bez poznámky")L.push(`  - Nefungovalo: ${redactPlayerNames(u.note.bad)}`);
+        if(u.note.again&&u.note.again!=="bez poznámky")L.push(`  - Zopakovat: ${redactPlayerNames(u.note.again)}`);
+      }
+    }
+  } else {
+    L.push("- Zatím žádné odtrénované tréninky.");
+  }
+
+  L.push("","## 5. Odehrané zápasy a turnaje");
+  const allMatches=(S.matches||[]).slice().sort((a,b)=>b.date.localeCompare(a.date));
+  const fin=allMatches.filter(m=>m.status==="finished");
+  if(allMatches.length){
+    const w=fin.filter(m=>m.ourScore>m.oppScore).length,d=fin.filter(m=>m.ourScore===m.oppScore).length,l=fin.filter(m=>m.ourScore<m.oppScore).length;
+    const ourSum=fin.reduce((a,m)=>a+(m.ourScore||0),0),oppSum=fin.reduce((a,m)=>a+(m.oppScore||0),0);
+    const evs=fin.flatMap(m=>m.events||[]),sh=evs.filter(e=>e.team==="home"&&isShot(e.type)),gl=sh.filter(e=>e.type==="goal");
+    const eff=sh.length?Math.round(gl.length/sh.length*100):0;
+    L.push(`- **Bilance dokončených zápasů:** ${w} V / ${d} R / ${l} P · skóre ${ourSum}:${oppSum} · úspěšnost střelby ${eff} % (${gl.length}/${sh.length})`);
+    for(const m of allMatches.slice(0,8)){
+      const fold=m.folderId&&m.folderId!=="default"?(S.mfolders||[]).find(f=>f.id===m.folderId):null;
+      const top=mPlayers(m).map(p=>({p,s:pstats([m],p.id)})).filter(x=>x.s.shots>0||x.s.goals>0).sort((a,b)=>b.s.goals-a.s.goals).slice(0,3);
+      const gks=mPlayers(m).map(p=>({p,s:pstats([m],p.id)})).filter(x=>x.s.saves>0||x.s.conc>0);
+      L.push(`- **${m.date} · vs ${m.opponent}${fold?" ("+fold.name+")":""}** — ${m.ourScore}:${m.oppScore} (${m.status==="finished"?"odehráno":"probíhá"})`);
+      if(top.length)L.push(`  - Střelkyně: ${top.map(x=>`#${pnum(x.p)} (${x.s.goals}/${x.s.shots})`).join(", ")}`);
+      if(gks.length)L.push(`  - Brankářky: ${gks.map(x=>`#${pnum(x.p)} (${x.s.saves} zákroků, ${x.s.sv} %)`).join(", ")}`);
+      if(m.note){
+        const parts=[m.note.ok&&m.note.ok!=="bez poznámky"?"Fungovalo: "+m.note.ok:"",m.note.bad&&m.note.bad!=="bez poznámky"?"Nefungovalo: "+m.note.bad:"",m.note.again&&m.note.again!=="bez poznámky"?"Zopakovat: "+m.note.again:""].filter(Boolean);
+        if(parts.length)L.push(`  - Deník (${m.note.rate||"–"}/5): ${redactPlayerNames(parts.join(" | "))}`);
+      }
+    }
+    for(const f of (S.mfolders||[]).filter(x=>x.note)){
+      const parts=[f.note.ok&&f.note.ok!=="bez poznámky"?"Fungovalo: "+f.note.ok:"",f.note.bad&&f.note.bad!=="bez poznámky"?"Nefungovalo: "+f.note.bad:"",f.note.again&&f.note.again!=="bez poznámky"?"Zopakovat: "+f.note.again:""].filter(Boolean);
+      if(parts.length)L.push(`- **Poznámka k turnaji ${f.name} (${f.note.rate||"–"}/5):** ${redactPlayerNames(parts.join(" | "))}`);
+    }
+  } else {
+    L.push("- Zatím žádné zápasy.");
+  }
+
+  L.push("","## 6. Výkon a Coach Score (po číslech dresů)");
+  if(tp.length&&(fin.length||attended.length)){
+    const C=csCompute(S.matches||[],attIn(),tp,today);
+    for(const r of C.rows){
+      const bits=[`Coach Score: ${r.score}`,`zápasy: ${r.nm}${r.ng?" ("+r.ng+"× GK)":""}`,`G/S: ${r.goals}/${r.shots} (${r.eff} %)`,`asist.: ${r.assists}`,`zisk+: ${r.dp}`,`ztráta−: ${r.dm}`];
+      if(r.ng)bits.push(`GK: ${r.gSv} zákroků (${Math.round(r.gRate*100)} %)`);
+      if(r.testPts)bits.push(`bonus testy: +${r.testPts}`);
+      if(r.tasks&&r.tasks.length)bits.push(`úkol: ${r.tasks.map(t=>`${t.ok===true?"splněn":t.ok===false?"nesplněn":"čeká"} (${redactPlayerNames(taskLabel(t.t))})`).join("; ")}`);
+      L.push(`- ${anonPlayer(r.p)}: ${bits.join(" · ")}`);
+    }
+  } else {
+    L.push("- Zatím nedostatek dat pro Coach Score.");
+  }
+
+  L.push("","## 7. Fyzické testy (po číslech dresů)");
+  let anyTest=false;
+  for(const d of DISC){
+    const recs=(S.tests||[]).filter(t=>t.disc===d.id&&tp.some(p=>p.id===t.pid));
+    if(!recs.length)continue;
+    anyTest=true;
+    L.push(`### ${d.name} (${d.unit}, ${d.hi?"víc je líp":"míň je líp"})`);
+    for(const p of tp){
+      const rs=recs.filter(r=>r.pid===p.id).sort((a,b)=>a.date.localeCompare(b.date));
+      if(!rs.length)continue;
+      const last=rs[rs.length-1],prev=rs[rs.length-2],best=rs.reduce((b,r)=>better(r.value,b.value,d)?r:b,rs[0]);
+      const delta=prev?(last.value-prev.value):null;
+      const dTxt=delta==null?"":` (změna ${delta>0?"+":""}${d.unit==="s"?delta.toFixed(2):Math.round(delta*100)/100} ${d.unit})`;
+      L.push(`- ${anonPlayer(p)}: poslední ${fmtV(last.value,d)} ${d.unit} (${last.date})${dTxt} · rekord ${fmtV(best.value,d)} ${d.unit}`);
+    }
+  }
+  if(!anyTest)L.push("- Zatím žádné výsledky testů.");
+
+  L.push("","## 8. Vlastní cvičení kategorie a uložené tréninky trenérky");
+  const catCnt={};
+  (S.drills||[]).forEach(d=>{const c=d.cat||"ostatní";catCnt[c]=(catCnt[c]||0)+1;});
+  const vids=(S.drills||[]).filter(d=>d.kind==="video").length;
+  L.push(`- **Drilly kategorie:** ${(S.drills||[]).length} (z toho videa ze sítí: ${vids}) · oblíbených z archivu: ${Object.keys(S.fav||{}).length}`);
+  if(Object.keys(catCnt).length)L.push(`- **Rozdělení podle kategorií:** ${Object.entries(catCnt).sort((a,b)=>b[1]-a[1]).map(([k,n])=>`${k}: ${n}`).join(", ")}`);
+  const saved=visibleSavedTrainings();
+  if(saved.length){
+    L.push(`- **Uložené tréninky na další sezóny (${saved.length}):**`);
+    for(const t of saved)L.push(`  - ${redactPlayerNames(t.name)} (${t.focus}, ${savedTrainingMinutes(t)} min, ${savedTrainingCount(t)} cvičení${t.shared?", sdílený":""})`);
+  } else {
+    L.push("- Zatím žádné uložené tréninky na další sezóny.");
+  }
+  return L.join("\n")+"\n";
+}
+let assistantSyncTimer=null;
+async function syncAssistantOverviewNow(){
+  if(!isLocalServer||location.protocol==="file:")return;
+  try{
+    await fetch("/api/kategorie-prehled",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({markdown:buildAssistantMarkdown()})
+    });
+  }catch{}
+}
+function scheduleAssistantSync(){
+  if(!isLocalServer||location.protocol==="file:")return;
+  clearTimeout(assistantSyncTimer);
+  assistantSyncTimer=setTimeout(syncAssistantOverviewNow,800);
+}
+function downloadAssistantMarkdown(){
+  const md=buildAssistantMarkdown();
+  syncAssistantOverviewNow();
+  const fname="kategorie-prehled-bez-jmen-"+todayIso()+".md";
+  if(LOCAL||isOnlineApp||coachMode||location.protocol==="file:"){
+    try{
+      const url=URL.createObjectURL(new Blob([md],{type:"text/markdown;charset=utf-8"}));
+      const a=document.createElement("a");
+      a.href=url;a.download=fname;document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),2000);
+      toast("Podklady pro asistenta (bez jmen) jsou stažené.");
+      return;
+    }catch{}
+  }
+  (navigator.clipboard?navigator.clipboard.writeText(md):Promise.reject())
+    .then(()=>toast("Podklady pro asistenta (bez jmen) jsou zkopírované."))
+    .catch(()=>toast("Stažení se nepovedlo."));
+}
+function defaultSavedTrainings(){
+  return [
+    {id:"st1",name:"Rozvoj rychlého útoku a přechodu",focus:"útok",dur:90,shared:true,owner:"vy",season:"2026/27",custom:false,
+      note:"Osvědčený úterní trénink bez front, funguje celoročně.",
+      phases:{warm:[["r1",8],["p3",10]],main:[["a1",12],["a2",15],["h3",20]],end:[["z2",6],["e1",5]]},arcSnap:{}},
+    {id:"st2",name:"Aktivní obrana a střelba z křídel",focus:"obrana",dur:75,shared:false,owner:"vy",season:"2026/27",custom:false,
+      note:"Osobní vzor – obrana 1 na 1 + zakončení.",
+      phases:{warm:[["r3",6],["o1",10]],main:[["o2",12],["s1",12],["h1",15]],end:[["e1",5]]},arcSnap:{}}
+  ];
+}
+function visibleSavedTrainings(){
+  const list=Array.isArray(S.savedTrainings)?S.savedTrainings:[];
+  return list.filter(t=>t&&(t.owner==="vy"||t.shared));
+}
+function savedTrainingMinutes(t){
+  return PHASES.reduce((sum,[k])=>sum+((t.phases&&t.phases[k])||[]).reduce((s,x)=>s+(Number(x[1])||0),0),0)||Number(t.dur)||0;
+}
+function savedTrainingCount(t){
+  return PHASES.reduce((sum,[k])=>sum+((t.phases&&t.phases[k])||[]).length,0);
+}
+function collectArcSnap(phases){
+  const snap={};
+  for(const [k] of PHASES){
+    for(const item of (phases[k]||[])){
+      const id=Array.isArray(item)?item[0]:item?.drillId;
+      if(id&&S.arc&&S.arc[id])snap[id]=JSON.parse(JSON.stringify(S.arc[id]));
+    }
+  }
+  return snap;
+}
+function restoreArcSnap(t){
+  if(!t||!t.arcSnap)return;
+  S.arc=S.arc||{};
+  for(const [k,v] of Object.entries(t.arcSnap)){
+    if(v&&!S.arc[k])S.arc[k]=JSON.parse(JSON.stringify(v));
+  }
+}
+function savePlanAsTemplate({name,note,shared},sourcePhases,focus,dur,arcSnap){
+  S.savedTrainings=Array.isArray(S.savedTrainings)?S.savedTrainings:[];
+  const cleanPhases={warm:[],main:[],end:[]};
+  for(const [k] of PHASES){
+    cleanPhases[k]=(sourcePhases[k]||[]).map(x=>Array.isArray(x)?[x[0],Number(x[1])||10]:[x.drillId,Number(x.min)||10]).filter(([id])=>id);
+  }
+  const entry={
+    id:"st-"+Date.now().toString(36)+uid(),
+    name:String(name||"Uložený trénink").trim(),
+    focus:String(focus||"útok"),
+    dur:Number(dur)||90,
+    shared:Boolean(shared),
+    owner:"vy",
+    season:(S.sys&&S.sys.season)||"2026/27",
+    note:String(note||"").trim(),
+    custom:true,
+    savedAt:new Date().toISOString().slice(0,10),
+    phases:cleanPhases,
+    arcSnap:arcSnap||collectArcSnap(cleanPhases)
+  };
+  S.savedTrainings.unshift(entry);
+  save();
+  return entry;
+}
+function applySavedTrainingToDesktop(stId){
+  const t=(S.savedTrainings||[]).find(x=>x.id===stId);
+  if(!t)return false;
+  restoreArcSnap(t);
+  const ph={warm:[],main:[],end:[]};
+  for(const [k] of PHASES){
+    ph[k]=((t.phases&&t.phases[k])||[]).filter(([id])=>drill(id)).map(([id,m])=>mk(id,Number(m)||drill(id).min));
+  }
+  S.plan.phases=ph;
+  if(CATS.includes(t.focus))S.plan.focus=t.focus;
+  if(t.dur)S.plan.len=Number(t.dur)||S.plan.len;
+  S.plan.source=null;
+  delete S.plan.unitId;
+  save();
+  return true;
+}
+function scheduleSavedTrainingOnDate(stId,dateStr){
+  const t=(S.savedTrainings||[]).find(x=>x.id===stId);
+  if(!t)return null;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr||""))){toast("Vyberte platné datum.");return null;}
+  restoreArcSnap(t);
+  const ph={warm:[],main:[],end:[]},drills=[];
+  for(const [k] of PHASES){
+    ph[k]=((t.phases&&t.phases[k])||[]).filter(([id])=>drill(id)).map(([id,m])=>[id,Number(m)||drill(id).min]);
+    ph[k].forEach(([id])=>drills.push(id));
+  }
+  const dur=savedTrainingMinutes(t);
+  const unit={
+    id:"stunit-"+Date.now().toString(36)+uid(),
+    date:dateStr,time:"17:00",dur,focus:t.focus||"útok",
+    drills,phases:ph,att:null,note:null,planned:true,fromSaved:t.name
+  };
+  S.units.push(unit);
+  save();
+  const [y,m]=dateStr.split("-").map(Number);
+  ui.month={y,m:m-1};ui.day=dateStr;
+  if(coachMode){ui.coachDay=dateStr;ui.coachMonth=dateStr.slice(0,7);}
+  return unit;
+}
+function openSaveMyTrainingSheet(fromUnit=null){
+  let phases,focus,dur,defaultName;
+  if(fromUnit){
+    const up=unitPhases(fromUnit);
+    phases=Object.fromEntries(PHASES.map(([k])=>[k,up[k].map(x=>[x.drillId,x.min])]));
+    focus=fromUnit.focus||"útok";
+    dur=Number(fromUnit.dur)||PHASES.reduce((s,[k])=>s+up[k].reduce((a,x)=>a+x.min,0),0)||90;
+    defaultName=coachUnitName(fromUnit);
+  } else {
+    phases=Object.fromEntries(PHASES.map(([k])=>[k,S.plan.phases[k].map(x=>[x.drillId,x.min])]));
+    focus=S.plan.focus||"útok";
+    dur=total()||Number(S.plan.len)||90;
+    defaultName=`${focus.charAt(0).toUpperCase()+focus.slice(1)} · ${dur} min`;
+  }
+  ui.stDraft={phases,focus,dur,arcSnap:collectArcSnap(phases)};
+  const count=PHASES.reduce((s,[k])=>s+phases[k].length,0);
+  if(!count){toast("Trénink neobsahuje žádná cvičení.");return;}
+  sheet(`<div class="shead"><div><h2>Uložit do mých tréninků</h2><p class="muted">Zůstane u vašeho účtu i po ukončení sezóny (${count} cvičení, ${dur} min).</p></div>${closeBtn}</div>
+    <form id="st-save-form" class="grid" style="gap:10px">
+      <label class="field">Název uloženého tréninku<input class="inp" id="st-name" required maxlength="120" value="${esc(defaultName)}"></label>
+      <label class="field">Poznámka (např. kdy se hodí, co hlídat)<textarea class="inp" id="st-note" rows="2" placeholder="Např. vhodný na začátek podzimu, 12–16 hráček"></textarea></label>
+      <label class="row small" style="cursor:pointer"><input type="checkbox" id="st-shared"> Sdílet s ostatními trenéry kategorie</label>
+      <div class="row" style="justify-content:flex-end">
+        <button type="button" class="btn" data-act="x-close">Zrušit</button>
+        <button class="btn pri" type="submit">Uložit na další sezóny</button>
+      </div>
+    </form>`,true);
+  $("#st-name")?.focus();
+}
+function openMyTrainingsSheet(){
+  const list=visibleSavedTrainings();
+  const defDate=coachMode?(ui.coachDay||todayIso()):(S.plan.date||todayIso());
+  sheet(`<div class="shead"><div><h2>Moje uložené tréninky</h2><p class="muted">Přetrvávají přes sezóny i po uzavření ročníku.</p></div>${closeBtn}</div>
+    <div class="src">Vaše uložené tréninky a vlastní cvičení zůstávají u vašeho účtu i po uzavření sezóny – v příští sezóně z nich rovnou stavíte nové tréninky nebo týdenní šablonu.</div>
+    ${list.length?list.map(t=>`<article class="card" style="display:flex;flex-direction:column;gap:8px;padding:12px">
+      <div class="row" style="justify-content:space-between;align-items:baseline">
+        <b>${esc(t.name)}</b>
+        <span class="pill ${t.shared?"ok":""}">${t.shared?"sdíleno s kategorií":"jen moje"}</span>
+      </div>
+      <p class="small muted">${esc(t.focus)} · ${savedTrainingMinutes(t)} min · ${savedTrainingCount(t)} cvičení${t.season?" · uloženo "+esc(t.season):""}</p>
+      ${t.note?`<p class="small">${esc(t.note)}</p>`:""}
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        ${coachMode
+          ?`<input type="date" class="inp" data-st-date="${esc(t.id)}" value="${esc(defDate)}" style="width:auto;min-height:34px"><button class="btn pri sm" type="button" data-act="st-schedule" data-id="${esc(t.id)}">Naplánovat</button>`
+          :`<button class="btn pri sm" type="button" data-act="st-load" data-id="${esc(t.id)}">Načíst do přípravy</button>`}
+        <button class="btn sm" type="button" data-act="st-share" data-id="${esc(t.id)}">${t.shared?"Zrušit sdílení":"Sdílet kategorii"}</button>
+        <button class="btn sm" type="button" data-act="st-del" data-id="${esc(t.id)}" style="color:var(--crit)">Smazat</button>
+      </div>
+    </article>`).join(""):'<p class="muted">Zatím nemáte žádný uložený trénink. V sekci Trénink nebo u detailu jednotky klikněte na „Uložit na další sezóny“.</p>'}`,true);
+}
+function coachSavedTrainingsCard(selectedDate){
+  const list=visibleSavedTrainings();
+  return `<details class="card coach-stack">
+    <summary style="cursor:pointer;font-weight:600">Moje uložené tréninky na další sezóny (${list.length})</summary>
+    <p class="small muted" style="margin:6px 0 0">Zůstávají u vašeho účtu i po uzavření sezóny.</p>
+    ${list.length?list.map(t=>`<article style="border-top:1px solid var(--line,rgba(128,128,128,.2));padding-top:8px;display:flex;flex-direction:column;gap:6px">
+      <div class="row" style="justify-content:space-between;align-items:baseline">
+        <b>${esc(t.name)}</b>
+        <span class="small muted">${savedTrainingMinutes(t)} min · ${t.shared?"sdílený":"můj"}</span>
+      </div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <input type="date" class="inp" data-st-date="${esc(t.id)}" value="${esc(selectedDate)}" style="width:auto;min-height:36px">
+        <button class="btn pri sm" type="button" data-act="st-schedule" data-id="${esc(t.id)}">Naplánovat na den</button>
+      </div>
+    </article>`).join(""):'<p class="small muted">Zatím žádné uložené tréninky. V detailu tréninku klepněte na „Uložit do mých tréninků“.</p>'}
+  </details>`;
+}
+function svenKeyFormFields(){
+  const hasKey=Boolean(getSvenKey());
+  return `<p class="small muted" style="margin:0">Používáte-li na svém počítači asistenta v MultiAI, zadejte svůj soukromý kód pro synchronizaci návrhů tréninků, hodnocení a vlastního Google Disku. Ostatní trenéři nechávají toto pole prázdné.</p>
+    <label class="small muted">Soukromý kód (uloží se jen v tomto prohlížeči/telefonu)
+      <input type="password" id="sven-key-input" class="inp" placeholder="${hasKey?"Kód je uložený (pro změnu zadejte nový)":"Zadejte osobní kód"}" autocomplete="off">
+    </label>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn pri" type="button" data-act="sven-key-save">Uložit kód</button>
+      ${hasKey?'<button class="btn" type="button" data-act="sven-key-clear">Odebrat kód</button>':""}
+    </div>`;
+}
+function svenSystemCard(){
+  const hasKey=Boolean(getSvenKey());
+  const active=isLocalServer||hasKey;
+  return `<section class="card sy" style="grid-column:1/-1">
+    <div class="row" style="justify-content:space-between"><h2>Propojení s MultiAI (volitelné, jen pro váš účet)</h2>
+      <span class="pill ${active?"ok":""}">${isLocalServer?"připojeno přes localhost":hasKey?"MultiAI / Sven připojen":"samostatný režim bez MultiAI"}</span></div>
+    ${svenKeyFormFields()}
+  </section>`;
+}
 function coachPhoneToolsCard(){
   const hasKey=Boolean(getSvenKey());
   return `<details class="card coach-stack">
-    <summary style="cursor:pointer;font-weight:600">Nastavení telefonu a záloha${hasKey?" · Sven připojen":""}</summary>
+    <summary style="cursor:pointer;font-weight:600">Nastavení, moje data a záloha${hasKey?" · MultiAI připojeno":""}</summary>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
       <button class="btn" type="button" data-act="coach-backup-export">Zálohovat moje data</button>
+      <button class="btn" type="button" data-act="assistant-export">Podklady pro asistenta (bez jmen)</button>
       <label class="btn" style="cursor:pointer">Obnovit ze zálohy<input type="file" id="coach-backup-import" accept="application/json,.json" hidden></label>
+      ${S.cleanMode
+        ?'<button class="btn" type="button" data-act="reset">Načíst ukázková data</button>'
+        :'<button class="btn" type="button" data-act="clean-demo">Vyčistit ukázková data (čistý start)</button>'}
     </div>
-    <div style="border-top:1px solid var(--line,rgba(128,128,128,.2));padding-top:10px;display:flex;flex-direction:column;gap:6px">
-      <label class="small muted">Soukromý kód pro návrhy od Svena (uloží se jen v tomto telefonu)
-        <input type="password" id="sven-key-input" class="inp" placeholder="${hasKey?"Kód je uložený (pro změnu zadejte nový)":"Zadejte osobní kód"}" autocomplete="off">
-      </label>
-      <div class="row" style="gap:8px;flex-wrap:wrap">
-        <button class="btn pri" type="button" data-act="sven-key-save">Uložit kód</button>
-        ${hasKey?'<button class="btn" type="button" data-act="sven-key-clear">Odebrat kód</button>':""}
-      </div>
-    </div>
+    <details style="border-top:1px solid var(--line,rgba(128,128,128,.2));padding-top:10px;display:flex;flex-direction:column;gap:6px"${hasKey?" open":""}>
+      <summary class="small muted" style="cursor:pointer;font-weight:600">${hasKey?"Propojení s MultiAI (Sven připojen)":"Propojení s vlastním AI asistentem (volitelné)"}</summary>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">${svenKeyFormFields()}</div>
+    </details>
   </details>`;
 }
 async function acceptSvenDraft(id){
@@ -938,8 +1341,9 @@ function vCoachHome(){
     <div id="sven-drafts-slot">${svenDraftsCard()}</div>
     ${coachCalendar(month,selected,today,days)}
     ${showSelected?coachDayCard(selected,days.get(selected)||[],false):""}
+    ${coachSavedTrainingsCard(selected)}
     ${coachPhoneToolsCard()}
-    ${isOnlineApp?"":'<p><a class="link" href="?plny">Otevřít všechny sekce Coach Pro</a></p>'}</div>`;
+    <p><a class="link" href="?plny">Otevřít všechny sekce Coach Pro (Hráčky, Zápasy, Výkon, Testy, Tabule, Systém…)</a></p></div>`;
   refreshSvenDrafts();
 }
 const coachDateFormat=new Intl.DateTimeFormat("cs-CZ",{weekday:"long",day:"numeric",month:"long",year:"numeric"});
@@ -1073,6 +1477,7 @@ function vCoachUnit(unit,screen,index){
     content=`<a class="btn coach-back" href="#plan">← Přehled</a><header><p class="coach-eyebrow">${esc(meta)}</p><h1>${name}</h1></header><div class="coach-stack">
       ${items.length?`<a class="btn pri" href="${href}/hala/0">Otevřít v hale</a>`:""}<a class="btn" href="${href}/po">${unit.planned?"Zapsat docházku a poznámku":"Upravit docházku a poznámku"}</a>
       <button class="btn" type="button" data-act="coach-share" data-id="${esc(unit.id)}">Sdílet trénink</button>
+      <button class="btn" type="button" data-act="coach-save-template" data-id="${esc(unit.id)}">Uložit do mých tréninků (na další sezóny)</button>
       ${unit.mobilePlan&&unit.planned&&location.protocol!=="file:"?`<a class="btn" href="#mobil/${esc(unit.id)}">Upravit přípravu</a>`:""}</div>
       ${unit.att||unit.note?`<section class="card coach-stack"><h2>${unit.att?"Docházka a deník":"Deník"}</h2>
         ${unit.att?`<p>${unit.att.length} z ${teamPlayers().length} hráček</p>`:""}${unit.note?dnNoteHtml(unit.note):""}</section>`:""}
@@ -1094,7 +1499,7 @@ document.addEventListener("submit",e=>{
     const updates=noteOnly?{note}:{att,note,planned:false};
     const units=S.units.map(u=>u===unit?{...u,...updates}:u);
     try{localStorage.setItem(KEY,JSON.stringify({...S,units}));}catch{toast("Zápis se do prohlížeče nepodařilo uložit.");return;}
-    S.units=units;if(note)sendSvenFeedback({...unit,...updates},note);location.hash="plan/"+unit.id;toast(noteOnly?"Poznámka je uložená.":"Docházka a poznámka jsou uložené.");
+    S.units=units;if(note)sendSvenFeedback({...unit,...updates},note);scheduleAssistantSync();location.hash="plan/"+unit.id;toast(noteOnly?"Poznámka je uložená.":"Docházka a poznámka jsou uložené.");
   }
 });
 // Záloha od cizího člověka může v údajích nést kód, ten by se po obnovení spustil. Obyčejné formátování
@@ -1118,7 +1523,7 @@ document.addEventListener("change",e=>{
         const restored=Object.assign(fresh(),parsed);
         localStorage.setItem(KEY,JSON.stringify(restored)); // nejdřív uložit, na plném telefonu by jinak obnova zmizela
         S=restored;
-        vCoachHome();
+        ncEnsure();updateTopBar();render();
         toast("Záloha byla obnovena.");
       }catch(err){toast("Obnova se nepodařila: "+err.message);}
     };
@@ -1171,6 +1576,7 @@ function saveDesktopUnit(){
   try{localStorage.setItem(KEY,JSON.stringify({...S,units,plan:{...plan,unitId:id}}));}
   catch{toast("Trénink se do prohlížeče nepodařilo uložit.");return;}
   S.units=units;plan.unitId=id;
+  scheduleAssistantSync();
   const [year,month]=plan.date.split("-").map(Number);
   ui.day=plan.date;ui.month={y:year,m:month-1};
   toast("Uloženo do Plánu na "+fmtDate(plan.date));
@@ -1239,9 +1645,9 @@ function vPrehled(){
   <div class="head"><div><h1>Mladší žákyně</h1><p class="muted">Ročníky 2014 a 2015 · ${teamPlayers().length} hráček</p></div>
     <a class="btn pri" href="#trenink">Připravit trénink</a></div>
   <div class="grid g3">
-    <div class="card stat"><span>Další trénink</span><b>${next?esc(fmtDate(next.date)):"čt 19. 11."}</b><span>${next?"uložený v Plánu, zaměření "+esc(next.focus):"zatím bez připravené jednotky"}</span></div>
-    <div class="card stat"><span>Docházka za listopad</span><b class="num">${att.pct} %</b><span>${att.n} z ${att.of} účastí, stejné číslo jako v sekci Hráčky</span></div>
-    <div class="card stat"><span>Odtrénováno v listopadu</span><b class="num">${S.units.filter(u=>u.att).length}</b><span>jednotky, ${S.units.filter(u=>u.note).length} s poznámkou</span></div>
+    <div class="card stat"><span>Další trénink</span><b>${next?esc(fmtDate(next.date)):"zatím žádný"}</b><span>${next?"uložený v Plánu, zaměření "+esc(next.focus):"zatím bez připravené jednotky"}</span></div>
+    <div class="card stat"><span>Docházka v sezóně</span><b class="num">${att.pct==null?"–":att.pct+" %"}</b><span>${att.pct==null?"zatím bez zapsané docházky":`${att.n} z ${att.of} účastí, stejné číslo jako v sekci Hráčky`}</span></div>
+    <div class="card stat"><span>Odtrénováno v sezóně</span><b class="num">${S.units.filter(u=>u.att).length}</b><span>jednotky, ${S.units.filter(u=>u.note).length} s poznámkou</span></div>
   </div>
   <div class="grid g2">
     <section class="card"><h2>Vyžaduje pozornost</h2>
@@ -1277,9 +1683,9 @@ function vPriprava(){
   const p=S.plan;
   $("#view").innerHTML=`
   <div class="head"><div><h1>Trénink</h1><p class="muted">Vlevo výběr cvičení z archivu a z drillů kategorie, vpravo časová osa. Cvičení přidáte tlačítkem + nebo přetažením.</p></div>
-    <div class="row" style="align-items:end"><a class="btn" href="#denik">Deník</a><button class="btn" data-act="new-unit">Nový trénink</button>
+    <div class="row" style="align-items:end"><a class="btn" href="#denik">Deník</a><button class="btn" data-act="my-trainings">Moje tréninky (${visibleSavedTrainings().length})</button><button class="btn" data-act="new-unit">Nový trénink</button>
       <label class="field" for="tpl">Začít z
-        <select id="tpl"><option value="">prázdné osy</option><option value="tpl">šablony 90 minut</option>${S.units.filter(u=>u.att).map(u=>`<option value="${esc(u.id)}">kopie ${esc(fmtDate(u.date))} (${esc(u.focus)})</option>`).join("")}</select></label>
+        <select id="tpl"><option value="">prázdné osy</option>${TEMPLATE.warm.every(([id])=>drill(id))?'<option value="tpl">šablony 90 minut</option>':""}${visibleSavedTrainings().length?`<optgroup label="Uložené tréninky (přes sezóny)">${visibleSavedTrainings().map(t=>`<option value="st:${esc(t.id)}">${esc(t.name)} (${t.shared?"sdílený":"můj"})</option>`).join("")}</optgroup>`:""}${S.units.some(u=>u.att)?`<optgroup label="Odtrénováno v této sezóně">${S.units.filter(u=>u.att).map(u=>`<option value="${esc(u.id)}">kopie ${esc(fmtDate(u.date))} (${esc(u.focus)})</option>`).join("")}</optgroup>`:""}</select></label>
     </div></div>
   <section class="card"><div class="row" style="gap:12px;align-items:end">
     <label class="field" for="p-date">Datum<input id="p-date" type="date" value="${esc(p.date)}"></label>
@@ -1344,6 +1750,7 @@ function renderAxis(){
   });
   html+=`<div><h3>Pomůcky</h3><p style="margin-top:4px">${aids.length?esc(aids.join(", ")):'<span class="muted">Seznam se složí sám z vybraných cvičení.</span>'}</p></div>
     <div class="row"><button class="btn pri" data-act="save-unit"${any?"":" disabled"}>Uložit do Plánu</button>
+      <button class="btn" data-act="save-my-training"${any?"":" disabled"}>Uložit na další sezóny</button>
       <button class="btn" data-act="hall"${any?"":" disabled"}>Zobrazit do haly</button>
       <button class="btn" data-act="copy"${any?"":" disabled"}>Kopírovat jako text</button>
       <button class="btn" data-act="clear"${any?"":" disabled"}>Vyprázdnit</button></div>`;
@@ -1352,21 +1759,27 @@ function renderAxis(){
 function findItem(id){for(const [k] of PHASES){const i=S.plan.phases[k].findIndex(x=>x.uid===id);if(i>-1) return {k,i,arr:S.plan.phases[k]};}return null;}
 function addDrill(id,phase){S.plan.phases[phase||ui.phase].push(mk(id));save();renderAxis();}
 function loadTemplate(v){
+  if(String(v).startsWith("st:")){if(applySavedTrainingToDesktop(String(v).slice(3)))vPriprava();return;}
   const ph={warm:[],main:[],end:[]};
-  if(v==="tpl"){for(const k in TEMPLATE) ph[k]=TEMPLATE[k].map(([id,m])=>mk(id,m));}
-  else if(v){const u=S.units.find(x=>x.id===v);u.drills.forEach((id,i)=>{const d=drill(id);if(!d) return;const k=i<2?"warm":(i>=u.drills.length-2?"end":"main");ph[k].push(mk(id));});S.plan.focus=u.focus;}
+  if(v==="tpl"){for(const k in TEMPLATE) ph[k]=TEMPLATE[k].filter(([id])=>drill(id)).map(([id,m])=>mk(id,m));}
+  else if(v){const u=S.units.find(x=>String(x.id)===String(v));if(u){(u.drills||[]).forEach((id,i)=>{const d=drill(id);if(!d) return;const k=i<2?"warm":(i>=u.drills.length-2?"end":"main");ph[k].push(mk(id));});if(CATS.includes(u.focus))S.plan.focus=u.focus;}}
   S.plan.phases=ph;S.plan.source=null;save();vPriprava();
 }
 const RELATED={obrana:["hry","útok"],útok:["střelba","hry"],střelba:["útok","hry"],přihrávky:["útok","hry"],brankář:["střelba","hry"],kondice:["hry","útok"],hry:["útok","střelba"]};
 function suggestPlan(){
   const p=S.plan, f=p.focus, used=new Set(), take=(cat,n)=>{const r=S.drills.filter(d=>d.cat===cat&&!used.has(d.id)&&d.id!=="e1").slice(0,n);r.forEach(d=>used.add(d.id));return r;};
   const warm=take("rozcvička",1).concat(take("přihrávky",1));
+  if(warm.length<2){const Lw=pickList({src:"arch",part:"auto",topic:"",u13:true,fresh:true,q:"",more:0,open:{},phase:"warm"});
+    Lw.groups.slice(0,2-warm.length).forEach(g=>{const it=g.top.it;S.arc[it.key]={id:it.key,name:it.name,cat:it.cat,min:it.min,aids:it.aids,desc:it.desc,tags:[],video:it.video,arch:{sem:it.sem,semId:it.semId,bid:it.bid}};warm.push({id:it.key});});}
   let main=take(f,3); const own=main.length;
   if(main.length<3){const L=pickList({src:"arch",part:"auto",topic:"auto",u13:true,fresh:true,q:"",more:0,open:{},phase:"main"});
     L.groups.slice(0,3-main.length).forEach(g=>{const it=g.top.it;S.arc[it.key]={id:it.key,name:it.name,cat:it.cat,min:it.min,aids:it.aids,desc:it.desc,tags:[],video:it.video,arch:{sem:it.sem,semId:it.semId,bid:it.bid}};main.push({id:it.key});});}
   for(const c of (RELATED[f]||[])){ if(main.length>=3) break; main=main.concat(take(c,3-main.length)); }
   const game=S.drills.find(d=>d.id==="h3"&&!used.has(d.id)); if(game){main.push(game);used.add("h3");}
-  const end=take("blbinky",1).concat([drill("e1")]);
+  const e1=drill("e1");
+  const end=take("blbinky",1).concat(e1?[e1]:[]);
+  if(!end.length){const Le=pickList({src:"arch",part:"auto",topic:"",u13:true,fresh:true,q:"",more:0,open:{},phase:"end"});
+    Le.groups.slice(0,1).forEach(g=>{const it=g.top.it;S.arc[it.key]={id:it.key,name:it.name,cat:it.cat,min:it.min,aids:it.aids,desc:it.desc,tags:[],video:it.video,arch:{sem:it.sem,semId:it.semId,bid:it.bid}};end.push({id:it.key});});}
   const ph={warm:warm.map(d=>mk(d.id)),main:main.map(d=>mk(d.id)),end:end.map(d=>mk(d.id))};
   let diff=p.len-[...ph.warm,...ph.main,...ph.end].reduce((a,i)=>a+i.min,0), guard=0;
   while(diff!==0&&guard++<600&&ph.main.length){const it=ph.main[guard%ph.main.length];if(diff>0){it.min++;diff--;}else if(it.min>6){it.min--;diff++;}}
@@ -1433,7 +1846,7 @@ const stars=n=>`<span class="stars" aria-label="Hodnocení ${n} z 5">${"●".rep
 /* ---------- Drilly ---------- */
 function vShared(){
   if(String(ui.folder).startsWith("v:")) ui.folder="vše";
-  const dup=duplicates(), max=Math.max(...CATS.map(catCount)), list=S.drills.filter(d=>!isVid(d)&&inFolder(d));
+  const dup=duplicates(), max=Math.max(1,...CATS.map(catCount)), list=S.drills.filter(d=>!isVid(d)&&inFolder(d));
   const fcount=f=>S.drills.filter(d=>(d.folders||[]).includes(f)).length;
   $("#view").innerHTML=`
   <div class="head"><div><h1>Drilly</h1><p class="muted">Sdílená cvičení s popisem (z dnešního Coach Pro a ze seminářů) · ${S.drills.filter(d=>!isVid(d)).length} cvičení.</p></div>
@@ -1579,10 +1992,10 @@ function vHracky(){
   let body;
   if(club){const g={};list.forEach(p=>{(g[p.year||"nezadáno"]=g[p.year||"nezadáno"]||[]).push(p);});
     body=Object.keys(g).sort((a,b)=>b.localeCompare(a)).map(y=>`<div class="grp"><h3>Ročník ${y}</h3><hr><span class="small muted">${g[y].length} hráček</span></div><div class="pgrid">${g[y].map(card).join("")}</div>`).join("");}
-  else body=`<div class="pgrid">${list.map(card).join("")}</div>`;
+  else body=list.length?`<div class="pgrid">${list.map(card).join("")}</div>`:"";
   const dup=ui.rdup&&pl(ui.rdup);
   $("#view").innerHTML=`
-  <div class="head"><div><h1>Hráčky</h1><p class="muted">${club?"Databáze celého klubu":"Soupiska MLŽ"} · ${list.length} hráček. Jména jsou vymyšlená.</p></div>
+  <div class="head"><div><h1>Hráčky</h1><p class="muted">${club?"Databáze celého klubu":"Soupiska MLŽ"} · ${list.length} hráček.${S.cleanMode?"":" Jména jsou vymyšlená."}</p></div>
     <div class="row"><div class="seg2"><button data-act="pl-view" data-v="team" aria-pressed="${!club}">Můj tým</button><button data-act="pl-view" data-v="club" aria-pressed="${club}">Klub (vše)</button></div>
       <button class="btn" data-act="pl-sort" title="Přepnout řazení">Řadit: ${ui.rsort==="name"?"A–Z":"číslo"}</button>
       <button class="btn ${ui.radd?"":"pri"}" data-act="pl-add">${ui.radd?"Zrušit":"+ Nová hráčka"}</button></div></div>
@@ -2385,9 +2798,11 @@ window.addEventListener("scroll",ctxClose,{passive:true});
 /* šablona týdne: obsah tréninku (bez cvičení / rozcvička / vzorový trénink / kopie tréninku) a vyplnění na víc měsíců */
 const SEASON_END=()=>{const n=new Date(),y=n.getMonth()>=6?n.getFullYear()+1:n.getFullYear();return y+"-06-30";};
 function tplBaseOpts(cur){const units=S.units.filter(u=>u.att&&(u.drills||[]).length).slice(-6).reverse();
-  return [["","bez cvičení"],["warm","stejná rozcvička"],["tpl","vzorový trénink (90 min)"]].concat(units.map(u=>[u.id,"jako trénink "+fmtDate(u.date)+" ("+u.focus+")"]))
+  const saved=visibleSavedTrainings().map(t=>["st:"+t.id,"uložený: "+t.name]);
+  return [["","bez cvičení"],["warm","stejná rozcvička"],["tpl","vzorový trénink (90 min)"]].concat(saved,units.map(u=>[u.id,"jako trénink "+fmtDate(u.date)+" ("+u.focus+")"]))
     .map(([v,n])=>`<option value="${esc(v)}"${String(cur||"")===String(v)?" selected":""}>${esc(n)}</option>`).join("");}
 function tplBase(v){const ph={warm:[],main:[],end:[]};if(!v) return ph;
+  if(String(v).startsWith("st:")){const t=(S.savedTrainings||[]).find(x=>x.id===String(v).slice(3));if(!t)return ph;restoreArcSnap(t);for(const k in ph)ph[k]=((t.phases&&t.phases[k])||[]).filter(([id])=>drill(id)).map(x=>[x[0],Number(x[1])||drill(x[0]).min]);return ph;}
   if(v==="warm"||v==="tpl"){for(const k in TEMPLATE) if(v==="tpl"||k==="warm") ph[k]=TEMPLATE[k].filter(([id])=>drill(id)).map(([id,m])=>[id,m]);return ph;}
   const u=S.units.find(x=>String(x.id)===String(v));if(!u) return ph;
   if(u.phases){for(const k in ph) ph[k]=(u.phases[k]||[]).map(x=>x.slice());return ph;}
@@ -2508,7 +2923,7 @@ function vDenik(){
 function dnSave(k,n){const o=dnGet(k);if(!o) return false;
   if(o.note&&!ui.dnEdit){const j=(a,b)=>[a,b].filter(x=>x&&x!=="bez poznámky").join(" ")||"bez poznámky";o.note={ok:j(o.note.ok,n.ok),bad:j(o.note.bad,n.bad),again:j(o.note.again,n.again),rate:n.rate||o.note.rate,src:n.src==="hlas"||o.note.src==="hlas"?"hlas":"text",voice:[o.note.voice,n.voice].filter(Boolean).join(" ")};}
   else o.note=Object.assign({ok:"bez poznámky",bad:"bez poznámky",again:"bez poznámky",rate:3,src:"text"},Object.fromEntries(Object.entries(n).filter(([,v])=>v!==""&&v!=null)));
-  save();return true;}
+  save();if(String(k).startsWith("u:")&&o.note)sendSvenFeedback(o,o.note);return true;}
 let recog=null;
 function stopNoteRecognition(){
   const active=recog;
@@ -2608,7 +3023,7 @@ document.addEventListener("submit",e=>{const f=e.target;if(!f.dataset||!f.datase
   if(!g("ok")&&!g("bad")&&!g("ag")){toast("Vyplňte aspoň jedno pole poznámky.");return;}
   const r=f.querySelector("input[type=radio]:checked"),o=dnGet(k),wasVoice=o.note&&o.note.src==="hlas";
   o.note={ok:g("ok")||"bez poznámky",bad:g("bad")||"bez poznámky",again:g("ag")||"bez poznámky",rate:r?+r.value:3,src:wasVoice?"hlas":"text",voice:o.note&&o.note.voice||""};
-  ui.dnEdit=null;save();vDenik();toast("Poznámka je uložená.");},true);
+  ui.dnEdit=null;save();if(String(k).startsWith("u:")&&o.note)sendSvenFeedback(o,o.note);vDenik();toast("Poznámka je uložená.");},true);
 
 /* ====================== Drilly: archiv krátkých videí kategorie ====================== */
 const ME="vy",TRAINERS={vy:"Vy",pn:"Petr N."};
@@ -2880,15 +3295,35 @@ document.addEventListener("click",e=>{
     if(!val){toast("Zadejte osobní kód.");return;}
     try{localStorage.setItem(SVEN_KEY_STORAGE,val);}catch{}
     if(inp)inp.value="";
-    toast("Osobní kód je uložený v tomto telefonu.");
-    vCoachHome();
+    refreshSvenDrafts();
+    const iframe=$("#mobile-coach");if(iframe)iframe.src=iframe.src;
+    toast("Osobní kód je uložený v tomto prohlížeči/telefonu.");
+    render();
   }
   else if(a==="sven-key-clear"){
     try{localStorage.removeItem(SVEN_KEY_STORAGE);}catch{}
     svenDrafts=[];
+    const iframe=$("#mobile-coach");if(iframe)iframe.src=iframe.src;
     toast("Osobní kód byl odebrán.");
-    vCoachHome();
+    render();
   }
+  else if(a==="my-trainings")openMyTrainingsSheet();
+  else if(a==="save-my-training")openSaveMyTrainingSheet(null);
+  else if(a==="coach-save-template"){const u=S.units.find(x=>x.id===id);if(u)openSaveMyTrainingSheet(u);}
+  else if(a==="st-load"){if(applySavedTrainingToDesktop(id)){closeSheet();location.hash="trenink";toast("Uložený trénink je načtený v přípravě.");}}
+  else if(a==="st-schedule"){const inp=document.querySelector(`[data-st-date="${CSS.escape(id)}"]`);const dt=(inp&&inp.value)||todayIso();const u=scheduleSavedTrainingOnDate(id,dt);if(u){closeSheet();render();toast("Trénink naplánován na "+fmtDate(dt));}}
+  else if(a==="st-share"){const t=(S.savedTrainings||[]).find(x=>x.id===id);if(t){t.shared=!t.shared;save();openMyTrainingsSheet();toast(t.shared?"Trénink je teď sdílený s kategorií.":"Trénink je nastaven jako jen můj.");}}
+  else if(a==="st-del"){S.savedTrainings=(S.savedTrainings||[]).filter(x=>x.id!==id);save();openMyTrainingsSheet();toast("Uložený trénink byl odebrán.");}
+  else if(a==="clean-demo"){
+    const keepCustom=(S.savedTrainings||[]).filter(t=>t&&t.custom);
+    S.players=[];S.matches=[];S.mfolders=[];S.units=[];S.tests=[];S.archive=[];S.drafts=[];
+    S.plan.phases={warm:[],main:[],end:[]};delete S.plan.unitId;
+    S.savedTrainings=keepCustom;
+    S.cleanMode=true;
+    save();updateTopBar();render();
+    toast("Ukázková data byla vyčištěna. Vaše uložené tréninky zůstaly.");
+  }
+  else if(a==="assistant-export")downloadAssistantMarkdown();
   else if(a==="coach-backup-export"){
     const blob=new Blob([JSON.stringify(S,null,2)],{type:"application/json"});
     const aEl=document.createElement("a");
@@ -2940,7 +3375,7 @@ document.addEventListener("click",e=>{
     PHASES.forEach(([k])=>S.plan.phases[k].forEach(it=>{if(it.drillId===id) it.drillId=keep.id;}));S.units.forEach(u=>u.drills=u.drills.map(x=>x===id?keep.id:x));
     S.drills=S.drills.filter(x=>x.id!==id);save();vDrilly();toast("Sloučeno. Tréninky dál odkazují na jedno cvičení.");}
   else if(a==="rename"){const d=drill(id);d.name=d.name+" kolem kuželů";save();vDrilly();toast("Přejmenováno na: "+d.name);}
-  else if(a==="reset"){S=Object.assign(fresh(),freshClub(),{drafts:JSON.parse(JSON.stringify(DRAFTS0))});seedVideos();ncEnsure();pickCache=null;ui.pk=null;ui.mb=null;save();render();toast("Ukázková data jsou obnovená.");}
+  else if(a==="reset"){S=Object.assign(fresh(),freshClub(),{drafts:JSON.parse(JSON.stringify(DRAFTS0)),savedTrainings:defaultSavedTrainings(),cleanMode:false});seedVideos();ncEnsure();pickCache=null;ui.pk=null;ui.mb=null;save();updateTopBar();render();toast("Ukázková data jsou obnovená.");}
 });
 document.addEventListener("keydown",e=>{ if(e.key==="Escape") $("#modal").classList.remove("on");
   if(!$("#hall").classList.contains("on")) return;
@@ -3840,7 +4275,8 @@ const ARC_SNAP={"date":"2026-11-17","seminars":[{"id":"custom-seminar-1794848577
 const LOCAL=/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 function ncEnsure(){
   S.arc=S.arc||{};S.fav=S.fav||{};S.hostSaved=S.hostSaved||[];S.hostFav=S.hostFav||{};
-  if(!S.sys) S.sys={role:"admin",
+  if(!Array.isArray(S.savedTrainings))S.savedTrainings=defaultSavedTrainings();
+  if(!S.sys) S.sys={role:"admin",season:"2026/27",
     trainers:[{id:"vy",name:"Vy",mail:"trenerka@example.cz",role:"admin",cats:["mz"]},{id:"pn",name:"Petr N.",mail:"petr.n@example.cz",role:"trener",cats:["mz"]},
       {id:"ld",name:"Lenka D.",mail:"lenka.d@example.cz",role:"trener",cats:["sz"]},{id:"ms",name:"Marek S.",mail:"marek.s@example.cz",role:"trener",cats:["mi"]},
       {id:"in1",name:"",mail:"nova.trenerka@example.cz",role:"trener",cats:["md"],pending:true}],
@@ -3848,6 +4284,7 @@ function ncEnsure(){
     host:{on:true,entry:"code",code:"KOBY-HOST"},
     snaps:[{id:"z2",at:"2026-11-10T21:05",name:"Před turnajem",by:"Vy",auto:false},{id:"z1",at:"2026-11-01T03:00",name:"Automatická záloha",by:"aplikace",auto:true}],
     discOff:[],discNew:[]};
+  if(!S.sys.season)S.sys.season="2026/27";
 }
 ncEnsure();
 
@@ -4139,6 +4576,7 @@ function saveMobileUnit(entry, exercises, quiet=false){
   const units = previous ? S.units.map(u => u === previous ? unit : u) : [...S.units, unit];
   localStorage.setItem(KEY, JSON.stringify({...S, units, arc:archive}));
   Object.assign(S, {units, arc:archive});
+  scheduleAssistantSync();
   if(quiet)return;
   const [year, month] = entry.date.split("-").map(Number);
   ui.month = {y:year, m:month-1};
@@ -4194,7 +4632,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
   else if(a==="mb-att"){const pid=idv(id),i=M.att.indexOf(pid);if(i>-1) M.att.splice(i,1);else M.att.push(pid);}
   else if(a==="mb-rate"){M.note.rate=+v;}
   else if(a==="mb-dict"){const s=splitVoice(VOICE[0].say.replace(/^Poznámka k tréninku\.\s*/,""));M.note.ok=s.ok||M.note.ok;M.note.bad=s.bad||M.note.bad;M.note.again=s.again||M.note.again;toast("Nadiktováno a rozděleno do polí. Zkontrolujte a uložte.");}
-  else if(a==="mb-posave"){const u=mbPostUnit(),N=M.note;u.att=M.att.slice();if(N.ok||N.bad||N.again) u.note={ok:N.ok||"bez poznámky",bad:N.bad||"bez poznámky",again:N.again||"bez poznámky",rate:N.rate,src:"mobil"};u.planned=false;save();toast("Docházka a poznámka jsou uložené. Uvidíte je v Plánu a v Deníku.");}
+  else if(a==="mb-posave"){const u=mbPostUnit(),N=M.note;u.att=M.att.slice();if(N.ok||N.bad||N.again) u.note={ok:N.ok||"bez poznámky",bad:N.bad||"bez poznámky",again:N.again||"bez poznámky",rate:N.rate,src:"mobil"};u.planned=false;save();if(u.note)sendSvenFeedback(u,u.note);toast("Docházka a poznámka jsou uložené. Uvidíte je v Plánu a v Deníku.");}
   else if(a==="mb-vsay"){M.voice={i:+v,done:false};}
   else if(a==="mb-vx"){M.voice=null;}
   else if(a==="mb-vok"){const x=VOICE[M.voice.i];
@@ -4222,7 +4660,8 @@ function vSystem(){
       <div class="row"><input class="inp" type="password" id="sy-key" style="flex:1" placeholder="Klíč Gemini" value="${esc(U.key)}" autocomplete="off" aria-label="Klíč Gemini"><button class="btn" data-act="sy-key">Uložit</button></div>
       <p class="small muted">${U.keySet?"Klíč je nastavený. V prototypu se nikam neposílá a po zavření stránky se zapomene.":"Bez klíče fungují pevné hlasové povely, plánování i celý zbytek aplikace."}</p></section>
     <section class="card sy" style="grid-column:1/-1"><h2>Rezervní sledování</h2><p class="small muted">Osm vlastních tlačítek do zápisu zápasu pro vaši kategorii. Prázdné políčko se v zápise nezobrazí.</p>
-      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr))">${S.reserve.map((l,i)=>`<label class="field">Políčko ${i+1}<input data-syres="${i}" maxlength="10" value="${esc(l)}" placeholder="volné"></label>`).join("")}</div></section></div>`;}
+      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(130px,1fr))">${S.reserve.map((l,i)=>`<label class="field">Políčko ${i+1}<input data-syres="${i}" maxlength="10" value="${esc(l)}" placeholder="volné"></label>`).join("")}</div></section>
+    ${svenSystemCard()}</div>`;}
   else if(U.tab==="kat"){const R=Y.rules;h=`<div class="grid sy-g">
     <section class="card sy"><h2>Zásady pro asistenta</h2><p class="small muted">Podle těchto zásad asistent navrhuje tréninky pro Mladší žákyně. Každá kategorie má svoje.</p>
       <label class="field">Obvyklá délka tréninku (min)<input type="number" data-syrule="len" min="30" max="180" step="5" value="${R.len}" style="width:110px"></label>
@@ -4251,8 +4690,8 @@ function vSystem(){
     h=!adm?syLock():`<div class="grid sy-g"><section class="card sy"><h2>Kategorie klubu</h2>
       <div class="tw"><table><thead><tr><th>Kategorie</th><th>Ročníky</th><th class="c">Hráček</th><th>Trenéři</th></tr></thead><tbody>${TEAMS.map(t=>`<tr><td><b>${t.name}</b> <span class="small muted">${t.short}</span></td><td class="num">${t.from}–${t.to}</td><td class="c num">${S.players.filter(p=>p.teams.includes(t.id)).length}</td><td class="small">${Y.trainers.filter(x=>x.cats.includes(t.id)&&!x.pending).map(x=>esc(x.name)).join(", ")||'<span class="muted">nikdo</span>'}</td></tr>`).join("")}</tbody></table></div>
       <p class="small muted">Přidání kategorie a změna ročníků budou stejné jako v dnešním Coach Pro.</p></section>
-    <section class="card sy"><h2>Sezóny</h2><div class="tiles">${S.archive.map(s=>`<div class="tile"><span>${esc(s.name)}</span><b>${(s.matches||[]).length}</b><small>zápasů v archivu, do ${dmy(s.endDate)}</small></div>`).join("")}<div class="tile"><span>Probíhá</span><b>2026/27</b><small>končí 30. 6. 2027</small></div></div>
-      <div class="row"><button class="btn" data-act="sy-season">Ukončit sezónu…</button></div><p class="small muted">Uzávěrka uloží sezónu do archivu jen pro čtení a posune hráčky do kategorií podle ročníku.</p></section>
+    <section class="card sy"><h2>Sezóny</h2><div class="tiles">${S.archive.map(s=>`<div class="tile"><span>${esc(s.name)}</span><b>${(s.matches||[]).length}</b><small>zápasů v archivu, do ${dmy(s.endDate)}</small></div>`).join("")}<div class="tile"><span>Probíhá</span><b>${esc(S.sys.season||"2026/27")}</b><small>otevřená sezóna</small></div></div>
+      <div class="row"><button class="btn" data-act="sy-season">Ukončit sezónu…</button></div><p class="small muted">Uzávěrka uloží zápasy a docházku do archivu sezón na kartách hráček a uzamkne testy jako historii. Vaše uložené tréninky a knihovna cvičení zůstávají na novou sezónu.</p></section>
     <section class="card sy" style="grid-column:1/-1"><h2>Testové disciplíny klubu</h2><p class="small muted">Společný seznam pro všechny kategorie. Vyřazená disciplína zmizí z nabídky nového měření, staré výsledky zůstanou. V prototypu se změna v sekci Testy neprojeví.</p>
       <div class="tw"><table><thead><tr><th>Disciplína</th><th>Jednotka</th><th>Lepší je</th><th></th></tr></thead><tbody>${discs.map(d=>{const off=Y.discOff.includes(d.id);return `<tr style="${off?"opacity:.55":""}"><td><b>${esc(d.name)}</b>${d.own?' <span class="pill">nová</span>':""}</td><td>${esc(d.unit)}</td><td>${d.hi?"vyšší hodnota":"nižší hodnota"}</td><td><button class="btn sm" data-act="sy-disc" data-id="${esc(d.id)}">${off?"Vrátit":"Vyřadit"}</button></td></tr>`;}).join("")}</tbody></table></div>
       <form id="sy-discf" class="row" style="align-items:end"><label class="field" style="flex:1;min-width:180px">Nová disciplína<input id="sy-dn" required placeholder="např. Slalom s míčem"></label><label class="field">Jednotka<input id="sy-du" required placeholder="s" style="width:80px"></label><label class="field">Lepší je<select id="sy-dh"><option value="0">nižší</option><option value="1">vyšší</option></select></label><button class="btn">Přidat</button></form></section></div>`;}
@@ -4263,8 +4702,8 @@ function vSystem(){
     <section class="card sy"><div class="row" style="justify-content:space-between"><h2>Zálohy</h2><button class="btn pri" data-act="sy-snap"${adm?"":" disabled"}>Vytvořit zálohu</button></div>
       <ul class="list">${Y.snaps.map(s=>`<li style="align-items:center"><i class="dot ok"></i><span style="flex:1"><b>${esc(s.name)}</b><br><span class="small muted">${dmy(s.at.slice(0,10))} ${esc(s.at.slice(11,16))} · ${esc(s.by)}</span></span><button class="btn sm" data-act="sy-restore" data-id="${s.id}"${adm?"":" disabled"}>Obnovit…</button></li>`).join("")}</ul>
       <p class="small muted">Automatická záloha jednou denně, ruční před turnajem nebo před importem.${adm?"":" Zálohy vytváří a obnovuje administrátor."}</p></section>
-    <section class="card sy"><h2>Export</h2><p class="small muted">Všechna data kategorie v jednom souboru JSON, stejně jako dnes.</p>
-      <div class="row"><button class="btn" data-act="sy-export">${LOCAL?"Stáhnout export":"Zkopírovat export"}</button><a class="btn" href="#drilly">Zkontrolovat duplicity drillů</a><button class="btn" data-act="reset">Obnovit ukázková data</button></div></section>
+    <section class="card sy"><h2>Export a čistý start</h2><p class="small muted">Všechna data (včetně uložených tréninků a historie hráček) v jednom souboru JSON.</p>
+      <div class="row"><button class="btn" data-act="sy-export">Stáhnout export JSON</button><button class="btn" type="button" data-act="assistant-export">Podklady pro asistenta (bez jmen)</button><label class="btn" style="cursor:pointer">Obnovit ze souboru<input type="file" id="coach-backup-import" accept=".json,application/json" hidden></label><a class="btn" href="#drilly">Zkontrolovat duplicity drillů</a>${S.cleanMode?'<button class="btn" data-act="reset">Načíst ukázková data</button>':'<button class="btn" data-act="clean-demo">Vyčistit ukázková data</button>'}</div></section>
     <section class="card sy"><h2>Zkušební import z Coach Pro</h2><p class="small muted">Vyberte export JSON z dnešního Coach Pro. Prototyp ho jen přečte, vypíše počty a nic neuloží. Soubor neopustí váš počítač.</p>
       <label class="btn" style="align-self:start;cursor:pointer">Vybrat soubor JSON<input type="file" id="sy-file" accept=".json,application/json" hidden></label>
       ${I?(I.error?`<p class="note">${esc(I.error)}</p>`:`<p class="small"><b>${esc(I.name)}</b> · ${I.kb} kB</p><div class="tw"><table><thead><tr><th>V souboru</th><th style="text-align:right">Počet</th></tr></thead><tbody>${I.rows.map(([n,c])=>`<tr><td>${esc(n)}</td><td class="num" style="text-align:right"><b>${c}</b></td></tr>`).join("")}</tbody></table></div>${I.warn.length?`<p class="note">${I.warn.map(esc).join("<br>")}</p>`:""}<p class="small muted">Takhle bude vypadat kontrola počtů po každém zkušebním převodu v etapě 1.</p>`):""}</section></div>`;}
@@ -4296,13 +4735,30 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
   else if(a==="sy-restore"){const s=Y.snaps.find(x=>x.id===id);sheet(`<div class="shead"><div><h2>Obnovit ze zálohy?</h2><p class="muted">${esc(s.name)} · ${dmy(s.at.slice(0,10))} ${esc(s.at.slice(11,16))}</p></div>${closeBtn}</div>
       <p>Data kategorie se vrátí do stavu ze zálohy. Všechno, co přibylo potom, se ztratí. Před obnovou se sama udělá nová záloha dnešního stavu.</p><div class="row"><button class="btn pri" data-act="sy-restore2">Obnovit</button><button class="btn" data-act="x-close">Zrušit</button></div>`,true);return;}
   else if(a==="sy-restore2"){closeSheet();toast("V prototypu se nic neobnovuje, data zůstala.");return;}
-  else if(a==="sy-season"){sheet(`<div class="shead"><div><h2>Ukončit sezónu 2026/27?</h2><p class="muted">Dělá administrátor jednou ročně.</p></div>${closeBtn}</div>
-      <ul class="list"><li><i class="dot ok"></i>Zápasy, tréninky a testy sezóny se uloží do archivu jen pro čtení.</li><li><i class="dot ok"></i>Hráčky se posunou do kategorií podle ročníku. Návrh uvidíte předem a můžete ho upravit.</li><li><i class="dot ok"></i>Před uzávěrkou se udělá záloha.</li><li><i class="dot"></i>Vrátit to jde jen obnovou ze zálohy.</li></ul>
-      <div class="row"><button class="btn pri" data-act="sy-season2">Rozumím, ukončit</button><button class="btn" data-act="x-close">Zrušit</button></div>`,true);return;}
-  else if(a==="sy-season2"){closeSheet();toast("V prototypu se sezóna neukončí.");return;}
+  else if(a==="sy-season"){const cur=S.sys.season||"2026/27";sheet(`<div class="shead"><div><h2>Ukončit sezónu ${esc(cur)}?</h2><p class="muted">Dělá administrátor jednou ročně.</p></div>${closeBtn}</div>
+      <ul class="list"><li><i class="dot ok"></i>Zápasy a docházka sezóny se uzavřou do archivu sezón (výkony na kartách hráček zůstanou trvale).</li><li><i class="dot ok"></i>Dosavadní testy hráček se uzamknou jako historie a křivka vývoje pokračuje do nové sezóny.</li><li><i class="dot ok"></i>Vaše uložené tréninky, šablona týdne a knihovna cvičení zůstávají připravené na novou sezónu.</li><li><i class="dot"></i>Aktuální kalendář a zápasy se vyprázdní pro nový ročník.</li></ul>
+      <div class="row"><button class="btn pri" data-act="sy-season2">Rozumím, ukončit sezónu</button><button class="btn" data-act="x-close">Zrušit</button></div>`,true);return;}
+  else if(a==="sy-season2"){
+    const cur=S.sys.season||"2026/27";
+    const y0=parseInt(cur,10)||2026;
+    const next=(y0+1)+"/"+String((y0+2)%100).padStart(2,"0");
+    const past=S.units.filter(u=>Array.isArray(u.att));
+    const finished=S.matches.filter(m=>m.status==="finished");
+    if(past.length||finished.length){
+      const attMap={};
+      past.forEach(u=>new Set(u.att).forEach(pid=>{attMap[pid]=(attMap[pid]||0)+1;}));
+      S.archive.unshift({id:"s"+Date.now(),name:"Sezóna "+cur,endDate:todayIso(),matches:JSON.parse(JSON.stringify(finished)),training:{total:past.length,att:attMap}});
+    }
+    S.tests.forEach(t=>{t.arch=true;});
+    S.units=[];S.matches=[];S.mfolders=[];S.drafts=[];
+    S.plan.phases={warm:[],main:[],end:[]};delete S.plan.unitId;
+    S.sys.season=next;
+    save();closeSheet();vSystem();
+    toast("Sezóna "+cur+" je uzavřená. Historie hráček i vaše uložené tréninky pokračují do sezóny "+next+".");
+    return;}
   else if(a==="sy-export"){const txt=JSON.stringify(S,null,1);
-    if(LOCAL){try{const u=URL.createObjectURL(new Blob([txt],{type:"application/json"})),l=document.createElement("a");l.href=u;l.download="coach-pro-2-prototyp-"+todayIso()+".json";document.body.appendChild(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);toast("Export se stahuje.");}catch(_){toast("Stažení se nepovedlo.");}}
-    else (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Export je zkopírovaný ("+Math.round(txt.length/1024)+" kB). Stažení souboru funguje na localhostu.")).catch(()=>toast("Kopírování prohlížeč nepovolil. Export do souboru funguje na localhostu."));
+    if(LOCAL||isOnlineApp){try{const u=URL.createObjectURL(new Blob([txt],{type:"application/json"})),l=document.createElement("a");l.href=u;l.download="coach-pro-2-zaloha-"+todayIso()+".json";document.body.appendChild(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);toast("Export se stahuje.");}catch(_){toast("Stažení se nepovedlo.");}}
+    else (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Export je zkopírovaný ("+Math.round(txt.length/1024)+" kB).")).catch(()=>toast("Kopírování prohlížeč nepovolil."));
     return;}
   vSystem();
 });
@@ -4320,6 +4776,11 @@ document.addEventListener("change",e=>{const t=e.target,d=t.dataset;
 document.addEventListener("submit",e=>{const f=e.target;
   if(f.id==="sy-invf"){e.preventDefault();e.stopImmediatePropagation();const m=$("#sy-mail").value.trim();if(S.sys.trainers.some(x=>norm(x.mail)===norm(m))){toast("Tento e-mail už v seznamu je.");return;}
     S.sys.trainers.push({id:"in"+Date.now(),name:"",mail:m,role:$("#sy-nrole").value,cats:[$("#sy-ncat").value],pending:true});ui.sy.inv=false;save();vSystem();toast("Pozvánka je připravená. V prototypu se e-mail neposílá.");}
+  else if(f.id==="st-save-form"){e.preventDefault();e.stopImmediatePropagation();const d=ui.stDraft;if(!d)return;
+    const name=$("#st-name").value.trim();if(!name){toast("Zadejte název tréninku.");return;}
+    const note=$("#st-note").value.trim(),shared=Boolean($("#st-shared")?.checked);
+    savePlanAsTemplate({name,note,shared},d.phases,d.focus,d.dur,d.arcSnap);
+    ui.stDraft=null;closeSheet();render();toast("Trénink je uložený na další sezóny.");}
   else if(f.id==="sy-discf"){e.preventDefault();e.stopImmediatePropagation();const n=$("#sy-dn").value.trim(),u=$("#sy-du").value.trim();if(!n||!u) return;
     if(DISC.concat(S.sys.discNew).some(d=>norm(d.name)===norm(n))){toast("Taková disciplína už je v seznamu.");return;}
     S.sys.discNew.push({id:"d"+Date.now(),name:n,unit:u,hi:$("#sy-dh").value==="1",own:true});save();vSystem();toast("Disciplína je přidaná.");}
@@ -4327,10 +4788,11 @@ document.addEventListener("submit",e=>{const f=e.target;
 
 tbEnsure();taskSeed();tbDefs();
 
-if(!total()&&!S.units.some(u=>u.planned)){ // otevřít v rozpracovaném stavu
-  for(const k in TEMPLATE) S.plan.phases[k]=TEMPLATE[k].map(([id,m])=>mk(id,m));
+if(!S.cleanMode&&!total()&&!S.units.some(u=>u.planned)){ // otevřít v rozpracovaném stavu
+  for(const k in TEMPLATE) S.plan.phases[k]=TEMPLATE[k].filter(([id])=>drill(id)).map(([id,m])=>mk(id,m));
 }
 render();themeLabel();
+if(isLocalServer&&location.protocol!=="file:")setTimeout(scheduleAssistantSync,1200);
 </script>
 </body>
 </html>
