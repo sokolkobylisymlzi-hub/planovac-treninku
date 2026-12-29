@@ -215,6 +215,11 @@ a.btn{text-decoration:none;color:var(--ink);display:inline-flex;align-items:cent
 .modal2.on{display:grid}
 .sheet2{background:var(--surface);border-radius:14px;padding:20px;max-width:980px;width:100%;max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:14px}
 .sheet2.narrow{max-width:560px}
+#video-dialog{border:0;padding:0;background:var(--surface);color:var(--ink);border-radius:14px;width:min(960px,calc(100vw - 16px));max-width:none}
+#video-dialog::backdrop{background:rgba(0,0,0,.7)}
+#video-dialog .video-box{padding:12px;display:flex;flex-direction:column;gap:10px}
+#video-dialog iframe{width:100%;aspect-ratio:16/9;max-height:72vh;border:0;border-radius:10px;background:#000}
+#video-dialog .btn{min-width:44px;min-height:44px}
 .shead{display:flex;justify-content:space-between;gap:12px;align-items:start}
 .tabs2{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line)}
 .tabs2 button{border:0;background:none;padding:8px 12px;font:600 16px/1 var(--display);letter-spacing:.03em;text-transform:uppercase;color:var(--muted);border-bottom:3px solid transparent;white-space:nowrap}
@@ -795,9 +800,30 @@ function render(){
 let svenDrafts=[];
 function svenDraftPhase(blockName){
   const n=String(blockName||"").toLowerCase();
-  if(/rozcvi|zahř|zahr|úvod|uvod/.test(n))return "warm";
+  if(/rozcvi|rozhýb|rozhyb|rozház|rozhaz|zahř|zahr|úvod|uvod/.test(n))return "warm";
   if(/závěr|zaver|protaž|protaz|uklid/.test(n))return "end";
   return "main";
+}
+/* Žádosti o změnu odeslané z tohoto zařízení (na webu se zpátky z cloudu nečtou) */
+const SVEN_ASKS_STORAGE="coachpro2-sven-zadosti";
+function svenSentAsks(){try{const a=JSON.parse(localStorage.getItem(SVEN_ASKS_STORAGE)||"[]");return Array.isArray(a)?a:[];}catch{return [];}}
+function svenDraftAsks(d){
+  const changed=Date.parse(d.updatedAt||d.createdAt||"")||0,byId=new Map();
+  for(const a of [...(d.requests||[]),...svenSentAsks().filter(a=>a.draftId===d.id&&Date.parse(a.createdAt)>changed)])byId.set(a.id,a);
+  return [...byId.values()].sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)));
+}
+function svenAsksHtml(d){return svenDraftAsks(d).map(a=>`<p class="small" style="margin:0"><b>Čeká na Svena:</b> ${esc(a.text)}</p>`).join("");}
+function svenItemHtml(it){
+  const dr=it.drill||{},title=it.title||dr.title||"Cvičení";
+  const video=/^https:\/\//i.test(dr.videoUrl||"")?dr.videoUrl:"";
+  const list=(name,a)=>Array.isArray(a)&&a.length?`<div><b>${name}</b><ul style="margin:0;padding-left:18px">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>`:"";
+  const line=(name,v)=>v?`<div><b>${name}:</b> ${esc(v)}</div>`:"";
+  const more=(it.title&&dr.title&&it.title!==dr.title?line("V archivu",dr.title):"")+line("Cíl",dr.objective)+line("Organizace",dr.organization)
+    +line("Pomůcky",(dr.equipment||[]).join(", "))+list("Postup",dr.execution)+list("Na co dbát",dr.coachingPoints);
+  return `<li><b>${esc(title)}</b> <span class="muted">· ${esc(it.duration||15)} min</span>
+    ${video?`<div><a class="link" href="${esc(video)}" data-video-title="${esc(title)}" target="_blank" rel="noopener" style="display:inline-block;padding:6px 0;text-decoration:underline">Přehrát video</a></div>`:""}
+    ${it.notes?`<div style="white-space:pre-line">${esc(it.notes)}</div>`:""}
+    ${more?`<details><summary style="cursor:pointer;padding:6px 0">Postup cvičení</summary><div style="display:flex;flex-direction:column;gap:6px">${more}</div></details>`:""}</li>`;
 }
 function svenDraftsCard(){
   if(!svenDrafts.length)return "";
@@ -807,7 +833,6 @@ function svenDraftsCard(){
       <span class="small muted">Připraveno k převzetí do kalendáře</span>
     </header>
     ${svenDrafts.map(d=>{
-      const allItems=(d.blocks||[]).flatMap(b=>(b.items||[]));
       const chosenDate=d.date||todayIso();
       return `<article style="border-top:1px solid var(--line,rgba(128,128,128,.2));padding-top:10px;display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
@@ -815,9 +840,9 @@ function svenDraftsCard(){
           <span class="small muted">${d.target?esc(d.target)+" min":""}${d.focus?" · "+esc(d.focus):""}</span>
         </div>
         ${d.note?`<p class="small muted" style="margin:0">${esc(d.note)}</p>`:""}
-        <ol class="small" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px">
-          ${allItems.map(it=>`<li>${esc(it.drill?.title||"Cvičení")} <span class="muted">· ${esc(it.duration||15)} min</span></li>`).join("")}
-        </ol>
+        ${(d.blocks||[]).map(b=>`<div class="small"><strong>${esc(b.name||"")}</strong>
+          <ol style="margin:4px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:8px">${(b.items||[]).map(svenItemHtml).join("")}</ol></div>`).join("")}
+        <div data-sven-asks="${esc(d.id)}">${svenAsksHtml(d)}</div>
         <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
           <label class="small muted" style="display:flex;align-items:center;gap:6px">Datum
             <input type="date" class="inp" data-sven-date="${esc(d.id)}" value="${esc(chosenDate)}" style="width:auto;min-height:36px">
@@ -825,6 +850,12 @@ function svenDraftsCard(){
           <button class="btn pri" type="button" data-act="sven-accept" data-id="${esc(d.id)}">Převzít do kalendáře</button>
           <button class="btn" type="button" data-act="sven-dismiss" data-id="${esc(d.id)}">Odebrat</button>
         </div>
+        <details><summary class="small" style="cursor:pointer;padding:8px 0;font-weight:600">Požádat Svena o změnu</summary>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <textarea class="inp" rows="3" maxlength="2000" data-sven-ask="${esc(d.id)}" aria-label="Co má Sven změnit" placeholder="Co má Sven změnit? Piš bez jmen hráček."></textarea>
+            <button class="btn" type="button" style="align-self:flex-start" data-act="sven-ask" data-id="${esc(d.id)}">Odeslat Svenovi</button>
+          </div>
+        </details>
       </article>`;
     }).join("")}
   </section>`;
@@ -849,6 +880,33 @@ async function refreshSvenDrafts(){
     const data=await res.json();
     if(Array.isArray(data.drafts)){svenDrafts=data.drafts;renderSvenDraftsSlot();}
   }catch{}
+}
+async function sendSvenAsk(id,btn){
+  const draft=svenDrafts.find(d=>d.id===id),area=document.querySelector(`[data-sven-ask="${CSS.escape(id)}"]`);
+  const text=(area?.value||"").trim();
+  if(!draft||!area)return;
+  if(!text){toast("Napište, co má Sven změnit.");area.focus();return;}
+  const now=new Date(),ask={id:`zadost-${id}-${now.getTime()}`,draftId:id,text,createdAt:now.toISOString()};
+  btn.disabled=true;
+  try{
+    let res;
+    if(isLocalServer)res=await fetch("/api/navrhy/zmena",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(ask)});
+    else{
+      const key=getSvenKey();
+      if(!key)throw new Error("chybí osobní kód");
+      // Stejná cesta jako hodnocení; počítač žádost pozná podle začátku ID.
+      const feedback={unitId:ask.id,focus:id,title:draft.name,again:text,updatedAt:ask.createdAt};
+      res=await fetch(SVEN_CLOUD_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"sven-feedback",svenKey:key,feedback}),redirect:"follow"});
+    }
+    const data=await res.json();
+    if(!res.ok||!data.ok)throw new Error(data.error||"server neodpověděl");
+    try{localStorage.setItem(SVEN_ASKS_STORAGE,JSON.stringify([ask,...svenSentAsks()].slice(0,30)));}catch{}
+    area.value="";area.closest("details").open=false;
+    const slot=document.querySelector(`[data-sven-asks="${CSS.escape(id)}"]`);
+    if(slot)slot.innerHTML=svenAsksHtml(draft);
+    toast("Odesláno. V MultiAI napište Svenovi: Uprav návrh.");
+  }catch(err){toast("Neodesláno, text zůstal v poli: "+err.message);}
+  btn.disabled=false;
 }
 async function removeSvenDraftOnServer(id){
   try{
@@ -1835,7 +1893,7 @@ function renderDetail(id){
     ${d.anim?`<div class="tb-prev">${boardPreview(d.anim,"dt")}</div><div class="row"><button class="btn pri" data-act="tb-open" data-id="${d.id}" data-v="2d">▶ Přehrát 2D</button><button class="btn" data-act="tb-open" data-id="${d.id}" data-v="3d">Přehrát 3D</button><button class="btn" data-act="tb-open" data-id="${d.id}" data-v="edit">Upravit v tabuli</button><button class="btn" data-act="tb-print" data-id="${d.id}">Tisk</button><span class="small muted">${d.anim.frames.length} ${d.anim.frames.length<5?"kroky":"kroků"}</span></div>`:""}
     <div><span class="small muted">Složky (cvičení může být ve více)</span><div class="chips" style="margin-top:4px">${S.folders.map(f=>`<button class="chip" data-act="fold-toggle" data-id="${d.id}" data-v="${esc(f)}" aria-pressed="${(d.folders||[]).includes(f)}">${esc(f)}</button>`).join("")||'<span class="muted small">Zatím žádné složky.</span>'}</div></div>
     ${d.video?`<a class="screen" href="${webUrl(d.video)}" target="_blank" rel="noopener"><span><i>▶</i>${({YouTube:"Pustit video",Instagram:"Otevřít na Instagramu",Facebook:"Otevřít na Facebooku"})[srcOf(d.video)]||"Otevřít odkaz"}</span></a>
-      <p class="small muted">${srcOf(d.video)==="YouTube"?"V prototypu se video otevře v novém okně. V ostré aplikaci se přehraje přímo tady.":"Otevře se v aplikaci nebo v novém okně. Příspěvky ze soukromých účtů uvidí jen ten, kdo k nim má přístup."}</p>`:`<p class="note">Cvičení zatím nemá odkaz. Vložte adresu z YouTube, Instagramu nebo Facebooku.</p>`}
+      <p class="small muted">${srcOf(d.video)==="YouTube"?"Video se přehraje v okénku aplikace.":"Otevře se v aplikaci nebo v novém okně. Příspěvky ze soukromých účtů uvidí jen ten, kdo k nim má přístup."}</p>`:`<p class="note">Cvičení zatím nemá odkaz. Vložte adresu z YouTube, Instagramu nebo Facebooku.</p>`}
     <form class="row" id="vid-f" data-id="${d.id}"><input class="inp" id="vid-i" type="url" style="flex:1" placeholder="https://…" value="${esc(d.video||"")}" aria-label="Odkaz na video"><button class="btn">${d.video?"Změnit odkaz":"Uložit odkaz"}</button></form>
     <div class="row"><button class="btn pri" data-act="add" data-id="${d.id}">Přidat do osy</button></div></div>`;
   el.classList.add("on");
@@ -2718,6 +2776,39 @@ document.addEventListener("click",e=>{
       <h3>TOP 5 podle Coach Score</h3><ol style="margin:0;padding-left:22px">${x.rows.slice(0,5).map(r=>`<li><b>#${pnum(r.p)} ${esc(r.p.name)}</b> · ${r.score} bodů · ${r.goals} gólů</li>`).join("")}</ol>
       <p class="small muted">V aplikaci se report uloží jako obrázek ke sdílení, stejně jako dnes.</p>`,true);}
 });
+/* YouTube video z kteréhokoli odkazu v aplikaci se přehraje v okénku. Vlastní <dialog>, aby nezavřel rozepsaný formulář pod sebou. */
+function ytLink(url){
+  try{
+    const u=new URL(url),host=u.hostname.replace(/^(www|m)\./,"");
+    const id=host==="youtu.be"?u.pathname.slice(1).split("/")[0]
+      :/^youtube(-nocookie)?\.com$/.test(host)?(u.searchParams.get("v")||(u.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)||[])[1]||""):"";
+    if(!/^[\w-]{11}$/.test(id))return null;
+    const t=(u.searchParams.get("t")||u.searchParams.get("start")||"").match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/)||[];
+    return {id,start:(+t[1]||0)*3600+(+t[2]||0)*60+(+t[3]||0)};
+  }catch{return null;}
+}
+function openVideo(url,title){
+  const yt=ytLink(url);if(!yt)return false;
+  let d=$("#video-dialog");
+  if(!d){
+    d=document.createElement("dialog");d.id="video-dialog";d.setAttribute("aria-label","Video");
+    document.body.appendChild(d);
+    d.addEventListener("close",()=>{d.innerHTML="";}); // jinak by zvuk hrál dál
+    d.addEventListener("click",e=>{if(e.target===d||e.target.closest("[data-video-close]"))d.close();});
+    d.addEventListener("keydown",e=>e.stopPropagation());
+    addEventListener("hashchange",()=>{if(d.open)d.close();});
+  }
+  // Bez referreru YouTube vložený přehrávač odmítne (chyba 153)
+  d.innerHTML=`<div class="video-box"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b>${esc(title||"Video")}</b><button class="btn ico" type="button" data-video-close aria-label="Zavřít video">✕</button></div>
+    <iframe src="https://www.youtube-nocookie.com/embed/${yt.id}?start=${yt.start}&autoplay=1&playsinline=1&rel=0" title="${esc(title||"Video")}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <a class="small" href="${esc(url)}" target="_blank" rel="noopener" data-video-out>Nejde přehrát? Otevřít na YouTube</a></div>`;
+  d.showModal();return true;
+}
+document.addEventListener("click",e=>{
+  const a=e.target.closest?.('a[target="_blank"]');
+  if(!a||e.defaultPrevented||e.ctrlKey||e.metaKey||e.shiftKey||a.hasAttribute("data-video-out")||location.protocol==="file:")return;
+  if(openVideo(a.href,a.dataset.videoTitle))e.preventDefault();
+});
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("#modal2").classList.contains("on")) closeSheet();
   if(e.key==="Enter"&&e.target.closest&&e.target.closest(".mcard")&&e.target.classList.contains("mcard")) e.target.click();});
 document.addEventListener("input",e=>{const t=e.target,d=t.dataset;
@@ -3139,7 +3230,7 @@ document.addEventListener("click",e=>{
     vDrilly();toast(f.id?"Video je upravené.":"Video je v archivu kategorie.");}
   else if(a==="vd-play"){const d=drill(id);sheet(`<div class="shead"><div><h2>${esc(d.name)}</h2><p class="muted">${esc(d.desc)}</p></div>${closeBtn}</div>
       <div style="position:relative;aspect-ratio:16/9"><iframe src="https://www.youtube-nocookie.com/embed/${ytId(d.video)}" title="${esc(d.name)}" style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:10px" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
-      <a class="btn" href="${webUrl(d.video)}" target="_blank" rel="noopener">Otevřít na YouTube</a>`);}
+      <a class="btn" href="${webUrl(d.video)}" target="_blank" rel="noopener" data-video-out>Otevřít na YouTube</a>`);}
 });
 document.addEventListener("input",e=>{const t=e.target,d=t.dataset;
   if(t.id==="vq"){ui.vq=t.value;const pos=t.selectionStart;vDrilly();const i=$("#vq");if(i){i.focus();i.setSelectionRange(pos,pos);}return;}
@@ -3234,7 +3325,7 @@ function semSheet(sid,bid){
   const li=a=>a&&a.length?`<ul style="margin:4px 0 0;padding-left:20px">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:"";
   sheet(`<div class="shead"><div><h2>${esc(s.title)}</h2><p class="muted">${esc(s.presenter||"")}${s.organization?" · "+esc(s.organization):""}${s.duration?" · "+esc(s.duration):""}</p></div>${closeBtn}</div>
     ${yt0&&LOCAL?`<div style="position:relative;aspect-ratio:16/9;max-height:52vh"><iframe id="sem-v" src="https://www.youtube-nocookie.com/embed/${esc(yt0)}?start=${start}${cur?"&autoplay=1":""}" title="${esc(s.title)}" style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:10px" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>`
-      :`<a class="screen" href="${esc(yt0?"https://www.youtube.com/watch?v="+yt0+"&t="+start+"s":s.sourceUrl)}" target="_blank" rel="noopener"><span><i>▶</i>Pustit video na YouTube</span></a><p class="small muted">Přehrávač přímo v okně funguje na localhostu a bude v ostré aplikaci.</p>`}
+      :`<a class="screen" href="${esc(yt0?"https://www.youtube.com/watch?v="+yt0+"&t="+start+"s":s.sourceUrl)}" target="_blank" rel="noopener"><span><i>▶</i>Pustit video na YouTube</span></a><p class="small muted">Video se přehraje v okénku aplikace.</p>`}
     <p class="small">${esc(s.description||"")}</p>
     <h3>Cvičení v semináři (${s.drills.length})</h3>
     <div style="display:flex;flex-direction:column;gap:8px">${s.drills.map(b=>`<details class="draft"${cur&&cur.id===b.id?" open":""}><summary class="row" style="justify-content:space-between;cursor:pointer;list-style:none">
@@ -3289,6 +3380,7 @@ document.addEventListener("click",e=>{
   }
   else if(a==="sven-accept")acceptSvenDraft(id);
   else if(a==="sven-dismiss")dismissSvenDraft(id);
+  else if(a==="sven-ask")sendSvenAsk(id,document.querySelector(`[data-act="sven-ask"][data-id="${CSS.escape(id)}"]`));
   else if(a==="sven-key-save"){
     const inp=$("#sven-key-input");
     const val=(inp?.value||"").trim();
@@ -4433,7 +4525,7 @@ function renderPick(){
 function arDetailBody(it){
   const b=it.raw||{},li=a=>a&&a.length?`<ul style="margin:4px 0 0;padding-left:20px">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:"";
   return `${it.yt&&LOCAL?`<div style="position:relative;aspect-ratio:16/9;max-height:46vh"><iframe src="https://www.youtube-nocookie.com/embed/${esc(it.yt)}?start=${it.ts}" title="${esc(it.name)}" style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:10px" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>`
-      :it.video?`<a class="screen" href="${webUrl(it.video)}" target="_blank" rel="noopener"><span><i>▶</i>Pustit video${it.stamp?" od "+esc(it.stamp):""}</span></a><p class="small muted">Tady se video otevře na YouTube od správného času. Na localhostu a v ostré aplikaci se přehraje přímo v okně.</p>`:""}
+      :it.video?`<a class="screen" href="${webUrl(it.video)}" target="_blank" rel="noopener"><span><i>▶</i>Pustit video${it.stamp?" od "+esc(it.stamp):""}</span></a><p class="small muted">Video se přehraje v okénku od správného času.</p>`:""}
     <div class="row" style="gap:5px"><span class="pill">${PARTN[it.part]||""}</span>${it.topics.map(t=>`<span class="pill">${TOPICN[t]||t}</span>`).join("")}${u13Pill(it.u13)}<span class="pill num">${it.min} min</span></div>
     ${it.desc?`<p><b>Cíl:</b> ${esc(it.desc)}</p>`:""}${b.organization?`<p><b>Organizace:</b> ${esc(b.organization)}</p>`:""}
     ${b.execution&&b.execution.length?`<div><b>Provedení</b>${li(b.execution)}</div>`:""}${b.coachingPoints&&b.coachingPoints.length?`<div><b>Na co dbát</b>${li(b.coachingPoints)}</div>`:""}
