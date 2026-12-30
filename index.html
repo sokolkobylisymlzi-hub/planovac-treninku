@@ -215,6 +215,12 @@ a.btn{text-decoration:none;color:var(--ink);display:inline-flex;align-items:cent
 .modal2.on{display:grid}
 .sheet2{background:var(--surface);border-radius:14px;padding:20px;max-width:980px;width:100%;max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:14px}
 .sheet2.narrow{max-width:560px}
+.dstars{display:inline-flex}
+.dstars button{border:0;background:none;min-width:44px;min-height:44px;padding:0;font-size:26px;line-height:1;color:var(--muted,#667);cursor:pointer}
+.dstars button[aria-pressed=true]{color:#b45309}
+.star-list{list-style:none;margin:0;padding:0}
+.star-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line)}
+.star-list .dstars{flex-shrink:0}
 #video-dialog{border:0;padding:0;background:var(--surface);color:var(--ink);border-radius:14px;width:min(960px,calc(100vw - 16px));max-width:none}
 #video-dialog::backdrop{background:rgba(0,0,0,.7)}
 #video-dialog .video-box{padding:12px;display:flex;flex-direction:column;gap:10px}
@@ -820,10 +826,36 @@ function svenItemHtml(it){
   const line=(name,v)=>v?`<div><b>${name}:</b> ${esc(v)}</div>`:"";
   const more=(it.title&&dr.title&&it.title!==dr.title?line("V archivu",dr.title):"")+line("Cíl",dr.objective)+line("Organizace",dr.organization)
     +line("Pomůcky",(dr.equipment||[]).join(", "))+list("Postup",dr.execution)+list("Na co dbát",dr.coachingPoints);
-  return `<li><b>${esc(title)}</b> <span class="muted">· ${esc(it.duration||15)} min</span>
+  return `<li><b>${esc(title)}</b> <span class="muted">· ${esc(it.duration||15)} min</span><div>${starsHtml(dr.id,title)}</div>
     ${video?`<div><a class="link" href="${esc(video)}" data-video-title="${esc(title)}" target="_blank" rel="noopener" style="display:inline-block;padding:6px 0;text-decoration:underline">Přehrát video</a></div>`:""}
     ${it.notes?`<div style="white-space:pre-line">${esc(it.notes)}</div>`:""}
     ${more?`<details><summary style="cursor:pointer;padding:6px 0">Postup cvičení</summary><div style="display:flex;flex-direction:column;gap:6px">${more}</div></details>`:""}</li>`;
+}
+/* Hvězdičky cvičení (1 až 3) patří ke cvičení, ne k jednomu tréninku. Stejné cvičení má v různých částech aplikace jiné označení, proto starKey. */
+function starKey(id,name){
+  let k=String(id||"");
+  if(k.startsWith("mob-")){try{k=decodeURIComponent(k.slice(4));}catch{}}
+  k=k.replace(/^ar:/,"").replace(/^(.+?)--\1--/,"$1--");
+  // Cvičení mimo archiv mají od Svena jen pořadové číslo, které se v dalším tréninku opakuje.
+  return !k||k.startsWith("sven-drill-")?"nazev:"+norm(name||""):k;
+}
+function starsOf(id,name){return Number((S.stars||{})[starKey(id,name)])||0;}
+function starsHtml(id,name){
+  if(/^(pití|pauza|přestávka)/i.test(name||""))return "";
+  const cur=starsOf(id,name);
+  return `<span class="dstars" role="group" aria-label="Hvězdičky: ${esc(name)}" data-stars="${esc(starKey(id,name))}">${[1,2,3].map(n=>`<button type="button" data-act="drill-star" data-v="${n}" aria-pressed="${n<=cur}" aria-label="${n} ze 3">${n<=cur?"★":"☆"}</button>`).join("")}</span>`;
+}
+let starSendTimer;
+function setStars(key,n){
+  S.stars=S.stars||{};
+  if(S.stars[key]===n)delete S.stars[key];else S.stars[key]=n;
+  save();
+  const cur=S.stars[key]||0;
+  // Bez překreslení stránky, ať se neztratí rozepsaná poznámka
+  document.querySelectorAll("[data-stars]").forEach(g=>{if(g.dataset.stars===key)g.querySelectorAll("button").forEach((b,i)=>{b.textContent=i<cur?"★":"☆";b.setAttribute("aria-pressed",i<cur);});});
+  const [,id]=location.hash.slice(1).split("/"),unit=S.units.find(u=>u.id===id);
+  clearTimeout(starSendTimer);
+  if(unit&&unit.date<=todayIso())starSendTimer=setTimeout(()=>{const now=S.units.find(u=>u.id===id);if(now)sendSvenFeedback(now,now.note||{});},1500);
 }
 function svenDraftsCard(){
   if(!svenDrafts.length)return "";
@@ -925,7 +957,7 @@ async function removeSvenDraftOnServer(id){
 async function sendSvenFeedback(unit,note){
   if(!unit||!note||location.protocol==="file:")return;
   const blocks=coachUnitBlocks(unit);
-  const drills=blocks.flatMap(b=>(b.items||[]).map(i=>i.name)).filter(Boolean);
+  const drills=blocks.flatMap(b=>(b.items||[]).filter(i=>i.name).map(i=>{const n=starsOf(i.id,i.name);return i.name+(n?` (${n}/3 hvězdičky)`:"");}));
   const feedback={
     unitId:String(unit.id),date:unit.date||"",title:coachUnitName(unit),
     focus:unit.focus||unit.mobilePlan?.focus||"",drills,
@@ -1358,7 +1390,9 @@ async function acceptSvenDraft(id){
   if(!draft)return;
   const dateInput=document.querySelector(`[data-sven-date="${CSS.escape(id)}"]`);
   const chosenDate=(dateInput&&dateInput.value)||draft.date||todayIso();
-  const entry={...draft,date:chosenDate,section:"handball"};
+  // Svenův název („Stanoviště A: …“) má zůstat i v kalendáři a v hale
+  const blocks=(draft.blocks||[]).map(b=>({...b,items:(b.items||[]).map(i=>({...i,drill:{...i.drill,title:i.title||i.drill.title}}))}));
+  const entry={...draft,blocks,date:chosenDate,section:"handball"};
   const exercises=(entry.blocks||[]).flatMap(block=>{
     const phase=svenDraftPhase(block.name);
     return (block.items||[]).map(({drill:dr,duration})=>({
@@ -1448,11 +1482,11 @@ function coachSessionLink(unit){
     <span><b>${esc(coachUnitName(unit))}</b><small class="muted">${status}${unit.dur?` · ${esc(unit.dur)} min`:""}</small></span><i aria-hidden="true">›</i></a>`;
 }
 function coachUnitBlocks(unit){
-  if(unit.mobilePlan)return (unit.mobilePlan.blocks||[]).map(block=>({name:block.name,items:block.items.map(item=>({name:item.drill.title,min:item.duration,note:item.notes,
+  if(unit.mobilePlan)return (unit.mobilePlan.blocks||[]).map(block=>({name:block.name,items:block.items.map(item=>({id:item.drill.id,name:item.drill.title,min:item.duration,note:item.notes,
     description:item.drill.organization||item.drill.objective,aids:item.drill.equipment,
     video:drill("mob-"+encodeURIComponent(item.drill.id))?.video||item.drill.videoUrl}))}));
   const phases=unitPhases(unit);
-  return PHASES.map(([key,name])=>({name,items:phases[key].map(item=>{const d=drill(item.drillId);return {name:d.name,min:item.min,description:d.desc,aids:d.aids,video:d.video};})}));
+  return PHASES.map(([key,name])=>({name,items:phases[key].map(item=>{const d=drill(item.drillId);return {id:item.drillId,name:d.name,min:item.min,description:d.desc,aids:d.aids,video:d.video};})}));
 }
 function coachShareText(unit){
   const blocks=coachUnitBlocks(unit).filter(block=>block.items.length);
@@ -1516,7 +1550,7 @@ function vCoachUnit(unit,screen,index){
     content=`${back}<header><p class="coach-eyebrow">${name}</p><h1>Hala</h1></header>
       <article class="coach-hall"><p>${esc(item.block)} · ${index+1} z ${items.length}</p><h2>${esc(item.name)}</h2><p><strong>${esc(item.min)} min</strong></p>
         ${item.note?`<p><b>Poznámka</b> ${esc(item.note)}</p>`:""}${item.description?`<p>${esc(item.description)}</p>`:""}${item.aids?.length?`<p>${esc(item.aids.join(", "))}</p>`:""}
-        ${/^https?:\/\//i.test(item.video||"")?`<div><a class="btn" href="${esc(item.video)}" target="_blank" rel="noopener">Otevřít video</a></div>`:""}</article>
+        ${/^https?:\/\//i.test(item.video||"")?`<div><a class="btn" href="${esc(item.video)}" target="_blank" rel="noopener">Otevřít video</a></div>`:""}<div>${starsHtml(item.id,item.name)}</div></article>
       <div class="coach-hall-controls">${index?`<a class="btn" href="${href}/hala/${index-1}">← Předchozí</a>`:'<button class="btn" disabled>← Předchozí</button>'}
         ${index<items.length-1?`<a class="btn pri" href="${href}/hala/${index+1}">Další →</a>`:`<a class="btn pri" href="${href}/po">Po tréninku →</a>`}</div>`;
   }else if(screen==="po"){
@@ -1524,6 +1558,8 @@ function vCoachUnit(unit,screen,index){
     content=`${back}<header><p class="coach-eyebrow">${name}</p><h1>Po tréninku</h1></header>
       <section class="card coach-post"><form class="coach-stack" id="coach-post" data-id="${esc(unit.id)}"><h2>Docházka <output id="coach-att-count" class="pill num">${players.filter(p=>attendance.includes(p.id)).length} / ${players.length}</output></h2>
         <div class="mb-att">${players.map(p=>`<button type="button" data-act="coach-att" data-id="${esc(p.id)}" aria-pressed="${attendance.includes(p.id)}" aria-label="${esc(p.name)}"><b>${pnum(p)}</b><span>${esc(p.name.split(" ")[0])}</span></button>`).join("")}</div>
+        ${items.length?`<h2>Hvězdičky cvičením</h2><p class="small muted" style="margin:0">3 = příště znovu, 1 = spíš ne. Stejným klepnutím hvězdičky zrušíte.</p>
+        <ul class="star-list">${items.map(i=>[i,starsHtml(i.id,i.name)]).filter(([,h])=>h).map(([i,h])=>`<li><span>${esc(i.name)}</span>${h}</li>`).join("")}</ul>`:""}
         <div class="row coach-note-head"><h2>Poznámka do deníku</h2><button class="btn" type="button" data-act="coach-rec">Nadiktovat poznámku</button></div>
         <p id="coach-note-status" class="small coach-note-status" role="status"></p>
         ${[["ok","Fungovalo"],["bad","Nefungovalo"],["again","Příště zopakovat"]].map(([key,label])=>`<label class="field">${label}<textarea name="${key}" rows="2">${esc(note[key]==="bez poznámky"?"":note[key])}</textarea></label>`).join("")}
@@ -1539,7 +1575,7 @@ function vCoachUnit(unit,screen,index){
       ${unit.mobilePlan&&unit.planned&&location.protocol!=="file:"?`<a class="btn" href="#mobil/${esc(unit.id)}">Upravit přípravu</a>`:""}</div>
       ${unit.att||unit.note?`<section class="card coach-stack"><h2>${unit.att?"Docházka a deník":"Deník"}</h2>
         ${unit.att?`<p>${unit.att.length} z ${teamPlayers().length} hráček</p>`:""}${unit.note?dnNoteHtml(unit.note):""}</section>`:""}
-      ${blocks.map(block=>`<section class="card coach-block"><h2>${esc(block.name)}</h2><ol>${block.items.map(item=>`<li>${esc(item.name)} <span class="small muted">· ${esc(item.min)} min</span></li>`).join("")}</ol></section>`).join("")||'<p class="card muted">V tréninku zatím nejsou žádná cvičení.</p>'}`;
+      ${blocks.map(block=>`<section class="card coach-block"><h2>${esc(block.name)}</h2><ol>${block.items.map(item=>`<li>${esc(item.name)} <span class="small muted">· ${esc(item.min)} min</span><div>${starsHtml(item.id,item.name)}</div></li>`).join("")}</ol></section>`).join("")||'<p class="card muted">V tréninku zatím nejsou žádná cvičení.</p>'}`;
   }
   $("#view").innerHTML=`<div class="coach-page">${content}</div>`;
 }
@@ -1888,7 +1924,7 @@ function renderDetail(id){
   const d=drill(id), el=$("#modal"); if(!d){el.classList.remove("on");return;}
   el.innerHTML=`<div class="sheet ${cc(d.cat)}">
     <div class="row" style="justify-content:space-between"><span class="pill"><i class="cdot"></i>${esc(d.cat)} · ${d.min} min</span><button class="btn sm" data-act="detail-close">Zavřít</button></div>
-    <h2>${esc(d.name)}</h2><p>${esc(d.desc)}</p>
+    <h2>${esc(d.name)}</h2><div>${starsHtml(d.id,d.name)}</div><p>${esc(d.desc)}</p>
     <p class="muted">${d.aids.length?"Pomůcky: "+esc(d.aids.join(", ")):"Bez pomůcek"}</p>
     ${d.anim?`<div class="tb-prev">${boardPreview(d.anim,"dt")}</div><div class="row"><button class="btn pri" data-act="tb-open" data-id="${d.id}" data-v="2d">▶ Přehrát 2D</button><button class="btn" data-act="tb-open" data-id="${d.id}" data-v="3d">Přehrát 3D</button><button class="btn" data-act="tb-open" data-id="${d.id}" data-v="edit">Upravit v tabuli</button><button class="btn" data-act="tb-print" data-id="${d.id}">Tisk</button><span class="small muted">${d.anim.frames.length} ${d.anim.frames.length<5?"kroky":"kroků"}</span></div>`:""}
     <div><span class="small muted">Složky (cvičení může být ve více)</span><div class="chips" style="margin-top:4px">${S.folders.map(f=>`<button class="chip" data-act="fold-toggle" data-id="${d.id}" data-v="${esc(f)}" aria-pressed="${(d.folders||[]).includes(f)}">${esc(f)}</button>`).join("")||'<span class="muted small">Zatím žádné složky.</span>'}</div></div>
@@ -3380,6 +3416,7 @@ document.addEventListener("click",e=>{
   }
   else if(a==="sven-accept")acceptSvenDraft(id);
   else if(a==="sven-dismiss")dismissSvenDraft(id);
+  else if(a==="drill-star")setStars(e.target.closest("[data-stars]").dataset.stars,Number(v));
   else if(a==="sven-ask")sendSvenAsk(id,document.querySelector(`[data-act="sven-ask"][data-id="${CSS.escape(id)}"]`));
   else if(a==="sven-key-save"){
     const inp=$("#sven-key-input");
