@@ -287,6 +287,8 @@ button.sec.sel{background:var(--ball);color:#13262d}
 .shot-goal button[aria-pressed=true]{background:var(--ball);color:#13262d}
 .shot-board .shot-trace{position:absolute;inset:0;pointer-events:none;color:var(--ink)}
 .goal.four{grid-template-columns:repeat(2,1fr)}
+.match-live .goal.four{grid-template-rows:repeat(2,minmax(0,1fr));max-width:800px;margin:0 auto;aspect-ratio:auto;height:clamp(110px,38dvh,420px)}
+.shot-more summary{cursor:pointer;font-size:13px;padding:6px 0}
 .match-menu,.rec-extra{position:relative}
 .match-menu summary,.rec-extra summary{cursor:pointer}
 .match-menu>.row,.rec-popup{position:absolute;z-index:10;min-width:170px;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px #0003}
@@ -571,6 +573,7 @@ tr.top8 .cs{background:var(--ball);color:#13262d}
   .match-live .pb span{font-size:10px}
   .match-live .abtns{gap:3px;margin-top:4px}
   .match-live .ab{min-height:32px;font-size:12px}
+  .match-live .goal.four{height:clamp(96px,21dvh,190px)}
   .match-live .shots{gap:4px;margin-top:0}
   .match-live .shots button{min-height:37px;font-size:17px}
   .match-live .oslot{padding:1px}
@@ -601,7 +604,17 @@ tr.top8 .cs{background:var(--ball);color:#13262d}
   .match-live .pbtns{grid-template-columns:repeat(auto-fit,minmax(41px,1fr))}
   .match-live .pb{min-height:34px}
 }
+@media(min-width:570px) and (max-width:900px) and (min-height:700px){.match-live .goal.four{height:300px}}
+@media(max-height:500px){.match-live .goal.four{height:112px}.match-live button.sec{font-size:26px}}
 body:has(.match-live) main{padding-bottom:4px}
+[hidden]{display:none!important} /* .btn má display, které by skryté tlačítko jinak ukázalo */
+/* Dlouhý název bez mezer nebo široký seznam nesmí roztáhnout stránku do strany */
+.card,.sheet,.sheet2,.hall-body,.toast,.pn{overflow-wrap:anywhere}
+.head>*,.grid>*,.prep>*,.prep>*>*,.vlay>*,.row>*,.field,.modal>*,.modal2>*,.sheet>*,.sheet2>*{min-width:0}
+.field,.field select,select.inp,.row select{max-width:100%}
+.sy-g,.prep{min-width:0}
+@media(max-width:800px){.sy-g{grid-template-columns:minmax(0,1fr)}}
+.vgrid>*{min-width:0}.vcard,.vcard h3,.vcard p{overflow-wrap:anywhere}
 </style>
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -699,7 +712,10 @@ const fresh=()=>({folders:Object.keys(FOLD0),drills:JSON.parse(JSON.stringify(DR
   chat:[{who:"as",text:"Řekněte, co potřebujete. Třeba: potřebuju dvě cvičení na rychlý útok."}]});
 let S=fresh();
 try{const raw=localStorage.getItem(KEY); if(raw){const o=JSON.parse(raw); if(o&&o.plan&&o.drills&&o.units) S=Object.assign(fresh(),o);}}catch(e){}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}if(typeof scheduleAssistantSync==="function")scheduleAssistantSync();};
+let saveFailed=false;
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));saveFailed=false;}
+  catch(e){if(!saveFailed)setTimeout(()=>toast("Poslední změna se neuložila, v prohlížeči došlo místo. Stáhněte si zálohu, než aplikaci zavřete."),0);saveFailed=true;}
+  if(typeof scheduleAssistantSync==="function")scheduleAssistantSync();};
 let ui={dn:{type:"vše",focus:"vše"},dnEdit:null,dnGo:null,q:"",cat:"vše",phase:"main",denik:"vše",hall:0,folder:"vše",month:{y:2026,m:10},day:"2026-11-19"};
 
 /* ---------- pomocné ---------- */
@@ -722,7 +738,7 @@ const startMin=()=>{const [h,m]=(S.plan.start||"17:00").split(":").map(Number);r
 const allItems=()=>PHASES.flatMap(([k,n])=>S.plan.phases[k].map(it=>Object.assign({phase:n},it)));
 const total=()=>allItems().reduce((a,i)=>a+i.min,0);
 const mk=(id,min)=>({uid:uid(),drillId:id,min:min||drill(id).min});
-function toast(t){const el=$("#toast");el.textContent=t;el.classList.add("on");clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove("on"),2600);}
+function toast(t){if(saveFailed&&!/neuložila|nepodařil|Záloha byla stažena/.test(t))t+=" Pozor: v prohlížeči došlo místo, změna se neuložila.";const el=$("#toast");el.textContent=t;el.classList.add("on");clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove("on"),2600);}
 /* A1: jediný výpočet docházky pro celou aplikaci, nikdy přes 100 % */
 function attendance(pid){
   const past=S.units.filter(u=>Array.isArray(u.att)); if(!past.length) return {n:0,of:0,pct:null};
@@ -749,7 +765,7 @@ const getSvenKey=()=>{try{return (localStorage.getItem(SVEN_KEY_STORAGE)||"").tr
 function updateTopBar(){
   const pill=$("#proto-pill");
   if(pill){
-    if(S.cleanMode){pill.textContent="Moje data (v tomto prohlížeči)";pill.className="pill ok";}
+    if(S.cleanMode){pill.textContent=coachMode?"Moje data":"Moje data (v tomto prohlížeči)";pill.className="pill ok";}
     else{pill.textContent=coachMode?"Prototyp":"Prototyp · vymyšlená data";pill.className="pill warn";}
   }
   const sw=$("#mode-switch");
@@ -858,8 +874,10 @@ function setStars(key,n){
   if(unit&&unit.date<=todayIso())starSendTimer=setTimeout(()=>{const now=S.units.find(u=>u.id===id);if(now)sendSvenFeedback(now,now.note||{});},1500);
 }
 function svenDraftsCard(){
-  if(!svenDrafts.length)return "";
-  return `<section class="card coach-stack" aria-labelledby="sven-drafts-heading">
+  const waiting=diskWaiting().length;
+  const wait=waiting?`<p class="small muted" role="status">Na uložení na Disk čeká: ${waiting}. Zkusí se to samo, až bude internet.</p>`:"";
+  if(!svenDrafts.length)return wait;
+  return wait+`<section class="card coach-stack" aria-labelledby="sven-drafts-heading">
     <header style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <h2 id="sven-drafts-heading" style="margin:0">Návrhy od Svena (${svenDrafts.length})</h2>
       <span class="small muted">Připraveno k převzetí do kalendáře</span>
@@ -896,8 +914,66 @@ function renderSvenDraftsSlot(){
   const slot=$("#sven-drafts-slot");
   if(slot)slot.innerHTML=svenDraftsCard();
 }
+/* Trénink převzatý od Svena se ukládá i na Google Disk, ať není jen v zařízení, kde se převzal.
+   Co se neodešle (hala bez signálu), počká tady a zkusí se při dalším otevření přehledu. */
+const DISK_WAIT_STORAGE="coachpro2-disk-ceka";
+function diskWaiting(){try{const a=JSON.parse(localStorage.getItem(DISK_WAIT_STORAGE)||"[]");return Array.isArray(a)?a:[];}catch{return [];}}
+function setDiskWaiting(ids){try{localStorage.setItem(DISK_WAIT_STORAGE,JSON.stringify([...new Set(ids)].slice(-50)));}catch{}}
+const hasDiskAccess=()=>location.protocol!=="file:"&&(isLocalServer||Boolean(getSvenKey()));
+function planForDisk(plan){
+  const {id,name,date,time,target,focus}=plan;
+  const blocks=plan.blocks.map(b=>({id:b.id,name:b.name,plannedMinutes:Number(b.plannedMinutes)||15,
+    items:b.items.map(i=>({drill:i.drill,duration:i.duration,customDuration:i.duration,notes:i.notes,customNotes:i.notes}))}));
+  const totalMinutes=blocks.reduce((sum,b)=>sum+b.items.reduce((n,i)=>n+i.duration,0),0);
+  return {id,title:name,name,date,time,target,focus,ageCategory:String(plan.ageCategory||""),section:"handball",totalMinutes,blocks,savedAt:Date.now()};
+}
+// Klíč je zapsaný jen v plánovači, aby se při výměně nemusel měnit na dvou místech
+async function diskKey(){
+  const html=await (await fetch(isOnlineApp?"./koby.html":"/mobil/koby.html")).text();
+  const key=(html.match(/const QUEUE_KEY = '([^']+)'/)||[])[1];
+  if(!key)throw new Error("plánovač se nenačetl");
+  return key;
+}
+async function diskCall(url,options){
+  const res=await fetch(url,{cache:"no-store",redirect:"follow",signal:AbortSignal.timeout(30000),...options});
+  const data=await res.json();
+  if(!res.ok||!data.ok)throw new Error(data.error||"Disk uložení nepotvrdil");
+  return data;
+}
+let diskSending=null;
+/* Vrací prázdný text, když je vše na Disku, jinak důvod. newId = právě převzatý trénink. */
+function sendWaitingToDisk(newId){
+  if(newId)setDiskWaiting([...diskWaiting(),newId]);
+  const run=(diskSending||Promise.resolve()).then(async()=>{
+    if(!diskWaiting().length||!hasDiskAccess())return "";
+    let problem="";
+    try{
+      const key=await diskKey();
+      let onDisk=null;
+      for(const id of diskWaiting()){
+        const plan=S.units.find(u=>u.mobilePlan?.id===id)?.mobilePlan;
+        try{
+          let send=Boolean(plan);
+          if(plan&&id!==newId){
+            // Mezitím ho mohl někdo z plánovače nebo PC uložit, upravit či smazat. Novější podoba se nepřepisuje.
+            if(!onDisk){const d=await diskCall(`${SVEN_CLOUD_URL}?treninky=1&key=${encodeURIComponent(key)}`);onDisk=new Set([...(d.plans||[]).map(p=>String(p.id)),...(d.deletedIds||[]).map(String)]);}
+            send=!onDisk.has(id);
+          }
+          if(send)await diskCall(SVEN_CLOUD_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"plans-save",key,plan:planForDisk(plan)})});
+          setDiskWaiting(diskWaiting().filter(x=>x!==id));
+        }catch(err){problem=err instanceof TypeError||err.name==="TimeoutError"?"Disk se neozval":err.message;}
+      }
+    }catch(err){problem=err instanceof TypeError?"není internet":err.message;}
+    renderSvenDraftsSlot();
+    return problem;
+  });
+  diskSending=run.catch(()=>{});
+  return run;
+}
+window.addEventListener("online",()=>{sendWaitingToDisk();});
 async function refreshSvenDrafts(){
   if(location.protocol==="file:")return;
+  if(diskWaiting().length)sendWaitingToDisk();
   try{
     let url="";
     if(isLocalServer){
@@ -1404,9 +1480,12 @@ async function acceptSvenDraft(id){
   });
   try{
     saveMobileUnit(entry,exercises);
+    const disk=hasDiskAccess()?sendWaitingToDisk(id):null;
     await removeSvenDraftOnServer(id);
     renderSvenDraftsSlot();
-    toast("Trénink od Svena je uložený v kalendáři.");
+    if(!disk){toast("Trénink od Svena je uložený v kalendáři.");return;}
+    const problem=await disk;
+    toast(problem?"Trénink je v kalendáři. Na Disk se zatím neuložil ("+problem+"), zkusí se to znovu samo.":"Trénink od Svena je v kalendáři i na Disku.");
   }catch(err){toast("Návrh se nepodařilo převzít: "+err.message);}
 }
 async function dismissSvenDraft(id){
@@ -1578,7 +1657,32 @@ function vCoachUnit(unit,screen,index){
       ${blocks.map(block=>`<section class="card coach-block"><h2>${esc(block.name)}</h2><ol>${block.items.map(item=>`<li>${esc(item.name)} <span class="small muted">· ${esc(item.min)} min</span><div>${starsHtml(item.id,item.name)}</div></li>`).join("")}</ol></section>`).join("")||'<p class="card muted">V tréninku zatím nejsou žádná cvičení.</p>'}`;
   }
   $("#view").innerHTML=`<div class="coach-page">${content}</div>`;
+  if(screen==="po")restorePostDraft(unit.id);
 }
+/* Rozepsaná docházka a poznámka: ukládá se průběžně bokem, do tréninku se zapíše až tlačítkem Uložit. */
+const POST_DRAFT_KEY="coachpro2-rozepsany-zapis";
+function postDrafts(){try{const d=JSON.parse(localStorage.getItem(POST_DRAFT_KEY)||"{}");return d&&typeof d==="object"&&!Array.isArray(d)?d:{};}catch{return {};}}
+function setPostDraft(id,draft){
+  const all=postDrafts();delete all[id];if(draft)all[id]=draft;
+  const known=Object.entries(all).filter(([key])=>S.units.some(u=>u.id===key)).slice(-10);
+  try{known.length?localStorage.setItem(POST_DRAFT_KEY,JSON.stringify(Object.fromEntries(known))):localStorage.removeItem(POST_DRAFT_KEY);}catch{}
+}
+function keepPostDraft(){
+  const form=$("#coach-post");if(!form)return;
+  setPostDraft(form.dataset.id,{att:[...form.querySelectorAll('[data-act=coach-att][aria-pressed=true]')].map(b=>b.dataset.id),
+    ...Object.fromEntries(["ok","bad","again","rate"].map(key=>[key,form.elements[key].value])),voice:form.dataset.voiceText||""});
+}
+function restorePostDraft(id){
+  const draft=postDrafts()[id],form=$("#coach-post");if(!draft||!form)return;
+  const att=new Set(Array.isArray(draft.att)?draft.att:[]),buttons=[...form.querySelectorAll("[data-act=coach-att]")];
+  buttons.forEach(b=>b.setAttribute("aria-pressed",att.has(b.dataset.id)));
+  for(const key of ["ok","bad","again","rate"])if(typeof draft[key]==="string"&&draft[key])form.elements[key].value=draft[key];
+  if(draft.voice)form.dataset.voiceText=String(draft.voice);
+  $("#coach-att-count").textContent=buttons.filter(b=>att.has(b.dataset.id)).length+" / "+buttons.length;
+  $("#coach-note-status").textContent="Pokračujete v rozepsaném zápisu, ještě není uložený.";
+}
+document.addEventListener("input",e=>{if(e.target.closest?.("#coach-post"))keepPostDraft();});
+document.addEventListener("click",e=>{if(e.target.closest?.('#coach-post [data-act="coach-att"]'))setTimeout(keepPostDraft,0);});
 document.addEventListener("submit",e=>{
   const form=e.target;
   if(form.id==="coach-post"){
@@ -1593,7 +1697,7 @@ document.addEventListener("submit",e=>{
     const updates=noteOnly?{note}:{att,note,planned:false};
     const units=S.units.map(u=>u===unit?{...u,...updates}:u);
     try{localStorage.setItem(KEY,JSON.stringify({...S,units}));}catch{toast("Zápis se do prohlížeče nepodařilo uložit.");return;}
-    S.units=units;if(note)sendSvenFeedback({...unit,...updates},note);scheduleAssistantSync();location.hash="plan/"+unit.id;toast(noteOnly?"Poznámka je uložená.":"Docházka a poznámka jsou uložené.");
+    S.units=units;setPostDraft(unit.id,noteOnly&&selected.size?{att:[...selected]}:null);if(note)sendSvenFeedback({...unit,...updates},note);scheduleAssistantSync();location.hash="plan/"+unit.id;toast(noteOnly?"Poznámka je uložená.":"Docházka a poznámka jsou uložené.");
   }
 });
 // Záloha od cizího člověka může v údajích nést kód, ten by se po obnovení spustil. Obyčejné formátování
@@ -1625,7 +1729,11 @@ document.addEventListener("change",e=>{
     e.target.value="";
   }
 });
-window.addEventListener("hashchange",()=>{render();window.scrollTo(0,0);});
+window.addEventListener("hashchange",()=>{
+  // tlačítko Zpět v telefonu okno s dokladem zavře; rozepsaný se proto uloží jako koncept
+  if(ui.mm?.doc&&docChanged()){storeDoc();toast("Rozepsaný doklad je uložený mezi koncepty.");}
+  if(ui.mm?.doc)ui.mm=null;
+  render();window.scrollTo(0,0);});
 
 /* ---------- Plán (kalendář, vstupní stránka) ---------- */
 const MONTHS=["Leden","Únor","Březen","Duben","Květen","Červen","Červenec","Srpen","Září","Říjen","Listopad","Prosinec"];
@@ -1694,7 +1802,7 @@ function dayItems(k){
   return {units,tours,matches};
 }
 const chipUnit=u=>`<button class="ev ${cc(u.focus)}${u.planned?" pl":""}" data-act="${u.planned?"open-unit":"pu-done"}" data-id="${esc(u.id)}" title="Trénink, zaměření ${esc(u.focus)}${u.planned?" · otevře se v sekci Trénink":""}"><i class="cdot"></i><span>${u.time?esc(u.time)+" · ":"Trénink · "}${esc(u.mobilePlan?.name || u.focus)}</span></button>`;
-const chipMatch=m=>`<button class="ev mt${m.status==="live"?" pl":""}" data-act="pm-open" data-id="${m.id}" title="Zápas vs ${esc(m.opponent)} · otevře se v sekci Zápasy"><i class="cdot"></i><span>vs ${esc(m.opponent)}${m.status==="finished"?" "+m.ourScore+":"+m.oppScore:""}</span></button>`;
+const chipMatch=m=>`<button class="ev mt${m.status==="live"?" pl":""}" data-act="pm-open" data-id="${m.id}" title="Zápas vs ${esc(m.opponent)} · otevře se v sekci Zápasy"><i class="cdot"></i><span>${m.time&&m.status!=="finished"?esc(m.time)+" · ":""}vs ${esc(m.opponent)}${m.status==="finished"?" "+m.ourScore+":"+m.oppScore:""}</span></button>`;
 const chipTour=f=>`<button class="ev tu" data-act="pt-open" data-id="${f.id}" title="Turnaj ${esc(f.name)} · otevře se v sekci Zápasy"><i class="cdot"></i><span>${esc(f.name)}</span></button>`;
 function vPlan(){
   const {y,m}=ui.month, off=(new Date(y,m,1).getDay()+6)%7, n=new Date(y,m+1,0).getDate(), today=todayIso();
@@ -2139,7 +2247,7 @@ function renderPlayer(){
         <td class="r">${c.edit===r.id?`<input class="inp" data-tv="${r.id}" value="${r.value}" style="width:90px;text-align:right" inputmode="decimal" aria-label="Nová hodnota">`:`<b>${r.value}</b> <span class="small muted">${d.unit}</span>`}</td>
         <td class="r">${r.arch?'<span class="lock" title="Archivovaná sezóna, nejde upravit">archiv</span>':`<button class="btn sm" data-act="pc-tedit" data-v="${r.id}">Opravit</button> <button class="btn sm" data-act="pc-tdel" data-v="${r.id}">Smazat</button>`}</td></tr>`).join("")||'<tr><td class="muted">Žádná data pro tuto disciplínu.</td></tr>'}</tbody></table></section></div>`;
   } else if(c.tab==="hist"){
-    const cards=S.archive.map(s=>{const ms=matchesOfPlayer(s.matches,p.id),tot=s.training.total,n=s.training.att[p.id]||0;if(!ms.length&&!n) return "";
+    const cards=S.archive.map(s=>{const ms=matchesOfPlayer(s.matches,p.id),tot=(s.training.of&&s.training.of[p.id])||s.training.total,n=s.training.att[p.id]||0;if(!ms.length&&!n) return "";
       const st=Object.assign(pstats(ms,p.id),{matches:ms.length});
       return `<section class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row" style="justify-content:space-between"><h3>${esc(s.name)}</h3><span class="small muted">uzavřeno ${dmy(s.endDate)} · ${ms.length} zápasů</span></div>
         <div class="tiles">${statTiles(st,{pct:tot?Math.min(100,Math.round(n/tot*100)):0,n,of:tot})}</div></section>`;}).join("");
@@ -2167,7 +2275,7 @@ function chart(rs,d){
 
 /* =========================== ZÁPASY =========================== */
 const rec=()=>ui.rec;
-const newRec=()=>({player:null,gk:ui.rec?ui.rec.gk:null,locationId:null,action:null,for:"home",opp:null,gen:false,oppNums:ui.rec?ui.rec.oppNums:["","",""],flash:null});
+const newRec=()=>({player:null,gk:ui.rec?ui.rec.gk:null,locationId:null,corner:null,action:null,for:"home",opp:null,gen:false,oppNums:ui.rec?ui.rec.oppNums:["","",""],flash:null});
 function gkList(m){const ps=mPlayers(m);return ps.filter(p=>m.events.some(e=>e.team==="away"&&e.playerId===p.id)||String(p.num)==="1");}
 function gkColor(m,id){const i=gkList(m).findIndex(p=>p.id===id);return i<0?null:GKC[i%GKC.length];}
 const shotCorners=["vlevo nahoře","vpravo nahoře","vlevo dole","vpravo dole"];
@@ -2261,7 +2369,7 @@ function vZapasy(){ if(ui.match&&curMatch()) return vMatch(); ui.match=null;
       <span class="row" style="gap:4px"><button class="btn sm" data-act="tk-open" data-v="m" data-id="${m.id}" title="Osobní úkoly hráček na tento zápas">Úkoly${m.tasks&&Object.keys(m.tasks).length?" "+Object.keys(m.tasks).length:""}</button><button class="btn sm" data-act="dn-go" data-k="m:${m.id}" title="Poznámka k zápasu v deníku">Deník${m.note?" ✓":""}</button><button class="btn ico" data-act="m-admin" data-id="${m.id}" title="Administrativa zápasu" aria-label="Administrativa">₭</button><button class="btn ico" data-act="m-move" data-id="${m.id}" title="Přesunout do jiné složky" aria-label="Přesunout">⇄</button><button class="btn ico" data-act="m-del" data-id="${m.id}" title="Smazat zápas" aria-label="Smazat">✕</button></span></div>
     ${ui.mdel===m.id?`<div class="row"><span class="small">Smazat zápas?</span><button class="btn sm" data-act="m-del2" data-id="${m.id}" style="color:var(--crit)">Ano</button><button class="btn sm" data-act="m-del0">Ne</button></div>`:""}
     <div class="row" style="justify-content:space-between;align-items:center"><div style="min-width:0">${ui.mopp===m.id?`<input class="inp" data-mopp="${m.id}" value="${esc(m.opponent)}" aria-label="Soupeř" style="width:100%">`:`<h3>vs ${esc(m.opponent)} <button class="link small" data-act="m-opp" data-id="${m.id}" title="Přejmenovat soupeře" aria-label="Přejmenovat soupeře">✎</button></h3>`}
-      <p class="small muted">${dmy(m.date)}</p></div><span class="score num">${m.ourScore}:${m.oppScore}</span></div>
+      <p class="small muted">${dmy(m.date)}${m.time?" · "+esc(m.time):""}</p></div><span class="score num">${m.ourScore}:${m.oppScore}</span></div>
     ${m.status==="finished"?`<button class="btn sm" data-act="m-restore" data-id="${m.id}">Obnovit k zápisu</button>`:""}</div>`).join("")}</div>`:'<p class="card muted" style="text-align:center;padding:40px">Žádné zápasy k zobrazení.</p>'}`;
 }
 function vMatch(){
@@ -2285,9 +2393,11 @@ function vMatch(){
       <section class="card" style="padding:10px;display:flex;flex-direction:column;gap:8px">
         <div class="opprow"><button class="ogen${r.gen?" sel":""}${r.flash==="opponent"?" flash":""}" data-act="r-gen">SOUPEŘ<br><small>obecný</small></button>
           ${r.oppNums.map((n,i)=>`<label class="oslot${r.opp===i?" sel":""}" data-oslot="${i}"><input data-oppn="${i}" value="${esc(n)}" placeholder="#" aria-label="Číslo hráče soupeře ${i+1}"><small>hráč</small></label>`).join("")}</div>
+        <b class="small muted" style="text-align:center">CÍL STŘELY</b>
+        <div class="goal four" role="group" aria-label="Kam šla střela">${shotCorners.map((name,i)=>`<button class="sec${r.corner===i+1?" sel":""}" data-act="r-sec" data-v="${i+1}" aria-pressed="${r.corner===i+1}" aria-label="Sektor ${i+1}, ${name}">${i+1}</button>`).join("")}</div>
         <div class="shots">${shotButtons(r)}</div>
         <div class="shots-close"><b class="small">Sama před brankářkou</b><div class="shots">${shotButtons(r,true)}</div></div>
-        ${locating?shotBoard(lastShot):'<p class="small muted">Vyber hráčku nebo soupeře a výsledek střely. Po gólu nebo zákroku můžeš doplnit místo střely a roh branky.</p>'}</section>
+        ${locating?`<details class="shot-more"><summary>Doplnit, odkud střela šla (nepovinné)</summary>${shotBoard(lastShot)}</details>`:'<p class="small muted">Klepni na hráčku nebo soupeře, sektor branky a nakonec výsledek střely. Zapíše se to hned.</p>'}</section>
       <section class="logc" aria-label="Záznam akcí, klepnutím akci smažete"><small>log</small>${m.events.slice().reverse().map(e=>{const home=e.team==="home",gc=home?null:gkColor(m,e.playerId);
         const lab=home?pnum(anyP(m,e.playerId)):(e.opponentPlayerId&&e.opponentPlayerId.startsWith("opp_")?e.opponentPlayerId.slice(4):"S");
         return `<button data-act="r-undo" data-id="${e.id}" title="Smazat akci"><span class="lgd${home?"":" away"}" style="${gc?"--gkc:"+gc:""}">${esc(lab)}</span><small>${e.type.startsWith("reserve_")?esc((e.rl||S.reserve[+e.type.slice(8)-1]||"res").slice(0,4)):TYPE_SHORT[e.type]}${e.alone?" · sama":""}</small></button>`;}).join("")}</section>
@@ -2311,7 +2421,7 @@ function vMatch(){
   const wrap=`<div class="${ui.full?"mfull":""} ${live?"match-live":""}" style="display:flex;flex-direction:column;gap:12px">
   <div class="mbar"><div class="row" style="gap:14px"><button class="btn" data-act="m-back" aria-label="Zpět na zápasy" title="Zápas zůstane rozehraný v Aktivních zápasech">${live?"←":"← Zpět na zápasy"}</button>
       <span class="big num${r.for==="away"&&vm==="rec"?" dimside":""}">${m.ourScore}</span><span class="big muted">:</span><span class="big num${r.for==="home"&&vm==="rec"?" dimside":""}">${m.oppScore}</span>
-      <div><b>vs ${esc(m.opponent)}</b><br><span class="small muted">${dmy(m.date)} · ${fin?"uloženo":"probíhá"}</span></div></div>
+      <div><b>vs ${esc(m.opponent)}</b><br><span class="small muted">${dmy(m.date)}${m.time?" · "+esc(m.time):""} · ${fin?"uloženo":"probíhá"}</span></div></div>
     <div class="seg2">${[["rec","Zápis"],["stats","Staty"],["map","Mapa"]].map(([k,n])=>`<button data-act="m-view" data-v="${k}" aria-pressed="${vm===k}">${n}</button>`).join("")}</div>
     ${live?'<details class="match-menu"><summary class="btn">Možnosti</summary>':""}<div class="row"><button class="btn" data-act="m-full">${ui.full?"Zmenšit":"Celá obrazovka"}</button>${ui.full?"":'<button class="btn" data-act="m-roster">Soupiska</button>'}
       ${fin?'<button class="btn" data-act="m-report" data-v="match">Report</button><button class="btn" data-act="m-restore" data-id="'+m.id+'">Obnovit k zápisu</button>':'<button class="btn pri" data-act="m-save">Uložit</button>'}
@@ -2345,6 +2455,7 @@ function commitEvent(type,pid,override){
   const m=curMatch(),r=ui.rec; if(!m||m.status==="finished") return;
   const e={id:"e"+Date.now()+Math.random().toString(36).slice(2,5),ts:Date.now(),type,playerId:pid,team:r.for};
   if(r.alone&&isShot(type)) e.alone=true;
+  if(r.corner&&isShot(type)) e.corner=r.corner;
   if(r.for==="away") e.opponentPlayerId=override||pid;
   if(type.startsWith("reserve_")) e.rl=S.reserve[+type.slice(8)-1];
   m.events.push(e);
@@ -2374,13 +2485,13 @@ function renderForm(){
   const f=ui.mm; if(!f) return;
   let h="";
   if(f.kind==="new"||f.kind==="addto") h=`<div class="shead"><div><h2>${f.kind==="new"?"Nové utkání":"Přidat zápas do turnaje"}</h2><p class="muted">Soupeř, datum a nominace</p></div>${closeBtn}</div>
-    <div class="row" style="align-items:end"><label class="field" for="f-opp" style="flex:1">Soupeř<input id="f-opp" data-ff="opp" value="${esc(f.opp)}" placeholder="Název soupeře"></label><label class="field" for="f-date">Datum<input id="f-date" type="date" data-ff="date" value="${f.date}"></label></div>
+    <div class="row" style="align-items:end"><label class="field" for="f-opp" style="flex:1">Soupeř<input id="f-opp" data-ff="opp" value="${esc(f.opp)}" placeholder="Název soupeře"></label><label class="field" for="f-date">Datum<input id="f-date" type="date" data-ff="date" value="${f.date}"></label><label class="field" for="f-time">Čas<input id="f-time" type="time" data-ff="time" value="${esc(f.time||"")}"></label></div>
     <h3>Nominace <span class="small muted">(${f.nom.length} vybráno)</span></h3>${nomGrid(f.nom,f.kind==="new"?f.pos:null)}
     <div class="row" style="justify-content:flex-end"><button class="btn pri" data-act="f-save">${f.origin==="plan"?"Přidat do kalendáře":f.kind==="new"?"Začít zápis":"Přidat zápas"}</button></div>`;
   else if(f.kind==="tour") h=`<div class="shead"><div><h2>Nový turnaj</h2><p class="muted">Založí složku a v ní zápasy se všemi soupeři</p></div>${closeBtn}</div>
     <div class="row" style="align-items:end"><label class="field" for="f-name" style="flex:1">Název turnaje<input id="f-name" data-ff="name" value="${esc(f.name)}" placeholder="např. Kobylisy Cup"></label>
       <label class="field" for="f-from">Od<input id="f-from" type="date" data-ff="from" value="${f.from}"></label><label class="field" for="f-to">Do<input id="f-to" type="date" data-ff="to" value="${f.to}"></label></div>
-    <h3>Soupeři</h3><div class="grid g3">${f.opps.map((o,i)=>`<input class="inp" data-fopp="${i}" value="${esc(o)}" placeholder="Soupeř ${i+1}" aria-label="Soupeř ${i+1}">`).join("")}<button class="btn" data-act="f-addopp">+ další soupeř</button></div>
+    <h3>Soupeři a časy</h3><div class="grid g3">${f.opps.map((o,i)=>`<div class="row" style="flex-wrap:nowrap"><input class="inp" data-fopp="${i}" value="${esc(o)}" placeholder="Soupeř ${i+1}" aria-label="Soupeř ${i+1}" style="flex:1;min-width:0"><input class="inp" type="time" data-foppt="${i}" value="${esc((f.times||[])[i]||"")}" aria-label="Čas zápasu ${i+1}"></div>`).join("")}<button class="btn" data-act="f-addopp">+ další soupeř</button></div>
     <h3>Nominace <span class="small muted">(${f.nom.length} vybráno)</span></h3>${nomGrid(f.nom,null)}
     <div class="row" style="justify-content:flex-end"><button class="btn pri" data-act="f-save">${f.origin==="plan"?"Přidat do kalendáře":"Vytvořit turnaj"}</button></div>`;
   else if(f.kind==="folder") h=`<div class="shead"><h2>Nová složka</h2>${closeBtn}</div><label class="field" for="f-fname">Název složky<input id="f-fname" data-ff="name" value="${esc(f.name)}" placeholder="např. Liga MLŽ – jaro"></label>
@@ -2469,9 +2580,11 @@ function openAdminEditor(kind){
     f.travel=f.doc&&t.travel?structuredClone(t.travel):{purpose:name,origin:"Praha, Kobylisy",dest:f.form.location,date,km:vs[0]?.km||0,rate:vs[0]?.rate??(f.doc?"":5),
       cars:vs.length?vs.map(c=>({driver:c.driver,plate:c.plate,pass:c.pass.map(pl).filter(Boolean).map(p=>p.name)})):[{driver:"",plate:"",pass:[]}]};
   }
-  f.kind=kind;renderAdmin();
+  f.kind=kind;f.start=JSON.stringify(f[kind]);renderAdmin();
 }
-function storeStandalone(){
+const docChanged=()=>{const f=ui.mm;return Boolean(f?.start&&f[f.kind]&&JSON.stringify(f[f.kind])!==f.start);};
+const mayCloseDoc=()=>!docChanged()||confirm("Zavřít doklad bez uložení? Co jste vyplnili, se zahodí.");
+function storeDoc(){
   const f=ui.mm,d=f.doc,form=f[d.type];
   d[d.type]=structuredClone(form);
   d.name=d.type==="settle"?form.title:form.purpose;
@@ -2479,7 +2592,10 @@ function storeStandalone(){
   S.doklady ||= [];
   const index=S.doklady.findIndex(x=>x.id===d.id);
   if(index<0) S.doklady.unshift(d);else S.doklady[index]=d;
-  save();if(route()==="doklady")vDoklady();else location.hash="doklady";
+  f.start=JSON.stringify(form);save();
+}
+function storeStandalone(){
+  storeDoc();if(route()==="doklady")vDoklady();else location.hash="doklady";
 }
 const docMoney=new Intl.NumberFormat("cs-CZ",{style:"currency",currency:"CZK"});
 function docPrintFacts(fields){
@@ -2567,6 +2683,7 @@ function renderAdmin(){
     ${accWait(t)?`<div class="row small muted" style="align-items:center">Jen v prototypu, co uvidíte po reakci hospodáře: <button class="btn sm" data-act="a-accdemo" data-v="prevzato">převzal</button><button class="btn sm" data-act="a-accdemo" data-v="vraceno">vrátil s poznámkou</button></div>`:""}
     <div class="grid g2"><button class="btn pri" data-act="a-settle" style="padding:14px">Vyúčtování akce</button><button class="btn pri" data-act="a-travel" style="padding:14px">Cestovní příkaz</button></div>
     <label class="field" for="a-loc">Místo konání akce<input id="a-loc" data-af="location" value="${esc(a.location)}" placeholder="Město, hala, adresa…"></label>
+    ${isM?`<label class="field" for="a-time" style="max-width:160px">Čas zápasu<input id="a-time" type="time" data-af="time" value="${esc(a.time??t.time??"")}"></label>`:""}
     <div class="row" style="justify-content:space-between"><h3>Vozidla a posádka</h3><button class="btn sm" data-act="a-car">+ Přidat auto</button></div>
     ${a.vehicles.map((v,i)=>`<section class="card" style="display:flex;flex-direction:column;gap:8px"><div class="row" style="justify-content:space-between"><b>Auto ${i+1}</b><button class="btn sm" data-act="a-carx" data-v="${i}">Odebrat</button></div>
       <div class="grid g3"><label class="field">Značka / model<input data-av="${i}:brand" value="${esc(v.brand)}"></label><label class="field">SPZ<input data-av="${i}:plate" value="${esc(v.plate)}"></label><label class="field">Řidič<input data-av="${i}:driver" value="${esc(v.driver)}"></label>
@@ -2674,9 +2791,9 @@ const idv=v=>isNaN(+v)?v:+v;
 document.addEventListener("dblclick",e=>{const b=e.target.closest&&e.target.closest('[data-act="r-pl"]');if(!b||!ui.rec) return;e.preventDefault();
   const id=idv(b.dataset.id),r=ui.rec;r.gk=r.gk===id?null:id;r.player=null;vMatch();toast(r.gk?"V brance: #"+pnum(anyP(curMatch(),id))+". Góly a zákroky soupeře se připíšou jí.":"Brankářka zrušená.");});
 document.addEventListener("click",e=>{
-  if(e.target.id==="modal2"){closeSheet();return;}
+  if(e.target.id==="modal2"){if(mayCloseDoc())closeSheet();return;}
   const b=e.target.closest("[data-act]"); if(!b) return; const a=b.dataset.act,id=b.dataset.id!=null?idv(b.dataset.id):null,v=b.dataset.v;
-  if(a==="x-close"){closeSheet();if(route()==="hracky") vHracky();}
+  if(a==="x-close"){if(!mayCloseDoc())return;closeSheet();if(route()==="hracky") vHracky();}
   /* Hráčky */
   else if(a==="pl-view"){ui.rv=v;vHracky();}
   else if(a==="pl-sort"){ui.rsort=ui.rsort==="name"?"num":"name";vHracky();}
@@ -2692,7 +2809,7 @@ document.addEventListener("click",e=>{
   else if(a==="pc-disc"){ui.pc.disc=v;ui.pc.edit=null;renderPlayer();}
   else if(a==="pc-season"){ui.pc.season=v;renderPlayer();}
   else if(a==="pc-tedit"){ui.pc.edit=v;renderPlayer();const i=$(`[data-tv="${v}"]`);if(i){i.focus();i.select();}}
-  else if(a==="pc-tdel"){S.tests=S.tests.filter(t=>t.id!==v);save();renderPlayer();toast("Výsledek je smazaný.");}
+  else if(a==="pc-tdel"){if(!confirm("Smazat tento výsledek testu?"))return;S.tests=S.tests.filter(t=>t.id!==v);save();renderPlayer();toast("Výsledek je smazaný.");}
   else if(a==="pl-del"){ui.pc.del=true;renderPlayer();}
   else if(a==="pl-del0"){ui.pc.del=false;renderPlayer();}
   else if(a==="pl-del2"){const p=pl(ui.pc.id);S.players=S.players.filter(x=>x.id!==p.id);S.tests=S.tests.filter(t=>t.pid!==p.id);save();closeSheet();render();toast("Hráčka "+p.name+" je smazaná.");}
@@ -2731,11 +2848,13 @@ document.addEventListener("click",e=>{
     save();closeSheet();ui.mfolder=f.kind==="archive"?v:ui.mfolder;vZapasy();toast(f.kind==="archive"?"Zápas je uložený.":"Zápas je přesunutý.");}
   else if(a==="f-save"){const f=ui.mm;
     if(f.kind==="new"||f.kind==="addto"){if(!f.opp.trim()||!f.nom.length){toast("Vyplňte soupeře a vyberte aspoň jednu hráčku.");return;}
-      const m={id:"m"+Date.now(),opponent:f.opp.trim(),date:f.date,folderId:f.kind==="addto"?ui.mfolder:"default",status:"live",nominated:f.nom.slice(),events:[],positions:f.pos||{},guests:[],ourScore:0,oppScore:0,location:"",vehicles:[]};
+      if(!f.date){toast("Vyberte datum zápasu.");return;}
+      const m={id:"m"+Date.now(),opponent:f.opp.trim(),date:f.date,time:f.time||"",folderId:f.kind==="addto"?ui.mfolder:"default",status:"live",nominated:f.nom.slice(),events:[],positions:f.pos||{},guests:[],ourScore:0,oppScore:0,location:"",vehicles:[]};
       S.matches.push(m);save();closeSheet();if(f.origin==="plan"){vPlan();toast("Zápas je v kalendáři. Klepnutím na něj ho otevřete v sekci Zápasy.");return;}if(f.kind==="new"){ui.match=m.id;ui.mview="rec";ui.rec=null;}vZapasy();}
-    else if(f.kind==="tour"){const opps=f.opps.map(o=>o.trim()).filter(Boolean);if(!f.name.trim()||!opps.length||!f.nom.length){toast("Vyplňte název, aspoň jednoho soupeře a nominaci.");return;}
+    else if(f.kind==="tour"){const rows=f.opps.map((o,i)=>({o:o.trim(),t:(f.times||[])[i]||""})).filter(x=>x.o),opps=rows.map(x=>x.o);if(!f.name.trim()||!opps.length||!f.nom.length){toast("Vyplňte název, aspoň jednoho soupeře a nominaci.");return;}
+      if(!f.from||!f.to||f.to<f.from){toast("Zkontrolujte datum: turnaj nemůže skončit dřív, než začne.");return;}
       const fid="f"+Date.now();S.mfolders.push({id:fid,name:f.name.trim(),dateFrom:f.from,dateTo:f.to,location:"",vehicles:[]});
-      opps.forEach((o,i)=>S.matches.push({id:"m"+Date.now()+i,opponent:o,date:f.from,folderId:fid,status:"live",nominated:f.nom.slice(),events:[],positions:{},guests:[],ourScore:0,oppScore:0,location:"",vehicles:[]}));
+      opps.forEach((o,i)=>S.matches.push({id:"m"+Date.now()+i,opponent:o,date:f.from,time:rows[i].t,folderId:fid,status:"live",nominated:f.nom.slice(),events:[],positions:{},guests:[],ourScore:0,oppScore:0,location:"",vehicles:[]}));
       ui.mfolder=fid;save();closeSheet();if(f.origin==="plan"){vPlan();toast("Turnaj je v kalendáři.");return;}vZapasy();toast("Turnaj je založený, zápasy čekají na zápis.");}
     else if(f.kind==="folder"){if(!f.name.trim()){toast("Napište název složky.");return;}const fid="f"+Date.now();S.mfolders.push({id:fid,name:f.name.trim(),dateFrom:"",dateTo:"",location:"",vehicles:[]});ui.mfolder=fid;save();closeSheet();vZapasy();}
     else if(f.kind==="roster"){const m=curMatch();m.nominated=f.nom.slice();m.positions=Object.assign({},f.pos);save();closeSheet();vMatch();toast("Soupiska je upravená.");}}
@@ -2748,6 +2867,7 @@ document.addEventListener("click",e=>{
   else if(a==="mm-disp"){ui.mdisp=v;vMatch();} else if(a==="mm-pf"){ui.mpf=v?idv(v):null;vMatch();}
   else if(a==="r-pl"){if(lpFired){lpFired=false;return;}const r=ui.rec;r.locationId=null;if(r.player===id) r.player=null; else {r.player=id;r.for="home";r.opp=null;r.gen=false;}vMatch();tryCommit();}
   else if(a==="r-act"){ui.rec.locationId=null;ui.rec.action=v;ui.rec.alone=b.hasAttribute("data-alone");vMatch();tryCommit();}
+  else if(a==="r-sec"){ui.rec.locationId=null;ui.rec.corner=ui.rec.corner===+v?null:+v;vMatch();}
   else if(a==="r-corner"){setShotLocation(b.closest(".shot-board"),+v);}
   else if(a==="r-gen"){const r=ui.rec;r.locationId=null;r.gen=!r.gen;r.for="away";r.player=null;r.opp=null;vMatch();tryCommit();}
   else if(a==="r-undo") undoEvent(b.dataset.id);
@@ -2757,7 +2877,7 @@ document.addEventListener("click",e=>{
   else if(a==="a-car"){ui.mm.form.vehicles.push({brand:"",plate:"",driver:"",km:0,rate:5,pass:[]});renderAdmin();}
   else if(a==="a-carx"){ui.mm.form.vehicles.splice(+v,1);renderAdmin();}
   else if(a==="a-pass"){const c=ui.mm.form.vehicles[+v],i=c.pass.indexOf(id);if(i>-1) c.pass.splice(i,1); else c.pass.push(id);renderAdmin();}
-  else if(a==="a-save"){const t=adminTarget();t.location=ui.mm.form.location;t.vehicles=ui.mm.form.vehicles;save();closeSheet();toast("Administrativa je uložená.");}
+  else if(a==="a-save"){const t=adminTarget();t.location=ui.mm.form.location;t.vehicles=ui.mm.form.vehicles;if(ui.mm.mid&&ui.mm.form.time!=null)t.time=ui.mm.form.time;save();closeSheet();if(route()==="zapasy")vZapasy();toast("Administrativa je uložená.");}
   else if(a==="doc-new"||a==="doc-open"){
     const doc=a==="doc-new"?{id:uid(),type:v,name:"",dateFrom:todayIso()}:structuredClone(S.doklady.find(x=>x.id===b.dataset.id));
     ui.mm={doc,form:{location:"",vehicles:[]}};openAdminEditor(doc.type);
@@ -2845,11 +2965,12 @@ document.addEventListener("click",e=>{
   if(!a||e.defaultPrevented||e.ctrlKey||e.metaKey||e.shiftKey||a.hasAttribute("data-video-out")||location.protocol==="file:")return;
   if(openVideo(a.href,a.dataset.videoTitle))e.preventDefault();
 });
-document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("#modal2").classList.contains("on")) closeSheet();
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("#modal2").classList.contains("on")&&mayCloseDoc()) closeSheet();
   if(e.key==="Enter"&&e.target.closest&&e.target.closest(".mcard")&&e.target.classList.contains("mcard")) e.target.click();});
 document.addEventListener("input",e=>{const t=e.target,d=t.dataset;
   if(d.ff!=null){ui.mm[d.ff]=t.value;}
   else if(d.fopp!=null){ui.mm.opps[+d.fopp]=t.value;}
+  else if(d.foppt!=null){(ui.mm.times=ui.mm.times||[])[+d.foppt]=t.value;}
   else if(d.af!=null){ui.mm.form[d.af]=t.value;}
   else if(d.av!=null){const [i,k]=d.av.split(":");ui.mm.form.vehicles[+i][k]=k==="km"||k==="rate"?+t.value:t.value;}
   else if(d.sf!=null){ui.mm.settle[d.sf]=t.value;}
@@ -2876,7 +2997,7 @@ document.addEventListener("change",e=>{const t=e.target,d=t.dataset;
   else if(d.resl!=null){if(t.value.trim()){S.reserve[+d.resl]=t.value.trim().slice(0,10);save();vMatch();}}
 });
 document.addEventListener("focusin",e=>{const s=e.target.closest&&e.target.closest("[data-oslot]");if(!s||!ui.rec) return;const i=+s.dataset.oslot,r=ui.rec;
-  if(r.locationId){r.locationId=null;const board=$(".shot-board");if(board){board.previousElementSibling?.remove();board.remove();}}
+  if(r.locationId){r.locationId=null;const board=$(".shot-board");board?.closest(".shot-more")?.remove();}
   r.opp=i;r.for="away";r.player=null;r.gen=false;document.querySelectorAll("[data-oslot]").forEach(x=>x.classList.toggle("sel",+x.dataset.oslot===i));
   const g=$(".ogen");if(g) g.classList.remove("sel");document.querySelectorAll(".pb.sel").forEach(x=>x.classList.remove("sel"));
   if(r.action) setTimeout(tryCommit,0);});
@@ -3079,6 +3200,7 @@ function recSheet(target,coachForm=null){
       input.value=[input.value.trim(),value].filter(Boolean).join("\n");
     }
     coachForm.dataset.voiceText=[coachForm.dataset.voiceText,text].filter(Boolean).join("\n");
+    setTimeout(keepPostDraft,0);
     closeSheet();
     $("#coach-note-status",coachForm).textContent="Přepis je doplněný. Zkontrolujte jednotlivá pole před uložením.";
     $("[data-act=coach-rec]",coachForm).focus({preventScroll:true});
@@ -3135,7 +3257,7 @@ document.addEventListener("click",e=>{
     const n=new Date(),at=todayIso()+"T"+String(n.getHours()).padStart(2,"0")+":"+String(n.getMinutes()).padStart(2,"0");
     S.drafts.unshift({id:"v"+Date.now(),at,src:"nadiktováno v aplikaci",text:t,target:v||null});save();closeSheet();
     if(route()!=="denik") location.hash="denik"; else vDenik();toast("Poznámka čeká v části Ke kontrole.");}
-  else if(a==="dn-drop"){S.drafts=S.drafts.filter(d=>d.id!==v);save();vDenik();toast("Poznámka je zahozená.");}
+  else if(a==="dn-drop"){if(!confirm("Zahodit nadiktovanou poznámku? Vrátit to nejde."))return;S.drafts=S.drafts.filter(d=>d.id!==v);save();vDenik();toast("Poznámka je zahozená.");}
   else if(a==="dn-ok"||a==="dn-fix"){const d=S.drafts.find(x=>x.id===v),sel=$(`[data-dt="${v}"]`),k=sel?sel.value:"";
     if(!k){toast("Vyberte, ke kterému tréninku, zápasu nebo turnaji poznámka patří.");return;}
     const sp=splitVoice(d.text);
@@ -3442,8 +3564,9 @@ document.addEventListener("click",e=>{
   else if(a==="st-load"){if(applySavedTrainingToDesktop(id)){closeSheet();location.hash="trenink";toast("Uložený trénink je načtený v přípravě.");}}
   else if(a==="st-schedule"){const inp=document.querySelector(`[data-st-date="${CSS.escape(id)}"]`);const dt=(inp&&inp.value)||todayIso();const u=scheduleSavedTrainingOnDate(id,dt);if(u){closeSheet();render();toast("Trénink naplánován na "+fmtDate(dt));}}
   else if(a==="st-share"){const t=(S.savedTrainings||[]).find(x=>x.id===id);if(t){t.shared=!t.shared;save();openMyTrainingsSheet();toast(t.shared?"Trénink je teď sdílený s kategorií.":"Trénink je nastaven jako jen můj.");}}
-  else if(a==="st-del"){S.savedTrainings=(S.savedTrainings||[]).filter(x=>x.id!==id);save();openMyTrainingsSheet();toast("Uložený trénink byl odebrán.");}
+  else if(a==="st-del"){if(!confirm("Smazat uložený trénink „"+((S.savedTrainings||[]).find(x=>x.id===id)?.name||"")+"“? Vrátit to nejde."))return;S.savedTrainings=(S.savedTrainings||[]).filter(x=>x.id!==id);save();openMyTrainingsSheet();toast("Uložený trénink byl odebrán.");}
   else if(a==="clean-demo"){
+    if(!confirm("Smazat hráčky, zápasy, tréninky v kalendáři, testy a deník? Smaže se i to, co jste sem zapsali sami. Zůstanou jen vaše uložené tréninky a knihovna cvičení.\n\nVrátit to jde jen ze stažené zálohy."))return;
     const keepCustom=(S.savedTrainings||[]).filter(t=>t&&t.custom);
     S.players=[];S.matches=[];S.mfolders=[];S.units=[];S.tests=[];S.archive=[];S.drafts=[];
     S.plan.phases={warm:[],main:[],end:[]};delete S.plan.unitId;
@@ -3504,7 +3627,9 @@ document.addEventListener("click",e=>{
     PHASES.forEach(([k])=>S.plan.phases[k].forEach(it=>{if(it.drillId===id) it.drillId=keep.id;}));S.units.forEach(u=>u.drills=u.drills.map(x=>x===id?keep.id:x));
     S.drills=S.drills.filter(x=>x.id!==id);save();vDrilly();toast("Sloučeno. Tréninky dál odkazují na jedno cvičení.");}
   else if(a==="rename"){const d=drill(id);d.name=d.name+" kolem kuželů";save();vDrilly();toast("Přejmenováno na: "+d.name);}
-  else if(a==="reset"){S=Object.assign(fresh(),freshClub(),{drafts:JSON.parse(JSON.stringify(DRAFTS0)),savedTrainings:defaultSavedTrainings(),cleanMode:false});seedVideos();ncEnsure();pickCache=null;ui.pk=null;ui.mb=null;save();updateTopBar();render();toast("Ukázková data jsou obnovená.");}
+  else if(a==="reset"){
+    if(!confirm((S.cleanMode?"Nahradit vaše vlastní data ukázkovými? Vaše hráčky, zápasy, tréninky i deník se smažou.":"Vrátit ukázková data do původního stavu? Všechno, co jste zapsali, se smaže.")+"\n\nVrátit to jde jen ze stažené zálohy."))return;
+    S=Object.assign(fresh(),freshClub(),{drafts:JSON.parse(JSON.stringify(DRAFTS0)),savedTrainings:defaultSavedTrainings(),cleanMode:false});seedVideos();ncEnsure();pickCache=null;ui.pk=null;ui.mb=null;save();updateTopBar();render();toast("Ukázková data jsou obnovená.");}
 });
 document.addEventListener("keydown",e=>{ if(e.key==="Escape") $("#modal").classList.remove("on");
   if(!$("#hall").classList.contains("on")) return;
@@ -3981,7 +4106,7 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
       <label class="field" for="tb-sitn">Název<input id="tb-sitn" class="inp" placeholder="Třeba: Přesilovka 6 na 5"></label><div class="row" style="justify-content:flex-end"><button class="btn" data-act="x-close">Zrušit</button><button class="btn pri" data-act="tb-sitsave2">Uložit</button></div>`,true);setTimeout(()=>{const i=$("#tb-sitn");if(i) i.focus();},0);}
   else if(a==="tb-sitsave2"){const n=($("#tb-sitn").value||"").trim()||"Situace "+(S.tb.situations.length+1);const s={id:"sit"+Date.now().toString(36),name:n,board:tbClone(S.tb.match)};S.tb.situations.push(s);T.sit=s.id;save();closeSheet();vTabule();toast("Situace „"+n+"“ je uložená.");}
   else if(a==="tb-sitover"){const s=S.tb.situations.find(x=>x.id===T.sit);if(s){s.board=tbClone(S.tb.match);save();vTabule();toast("Situace „"+s.name+"“ je přepsaná.");}}
-  else if(a==="tb-sitdel"){S.tb.situations=S.tb.situations.filter(x=>x.id!==T.sit);T.sit=null;save();vTabule();toast("Situace je smazaná.");}
+  else if(a==="tb-sitdel"){if(!confirm("Smazat uloženou situaci?"))return;S.tb.situations=S.tb.situations.filter(x=>x.id!==T.sit);T.sit=null;save();vTabule();toast("Situace je smazaná.");}
   else if(a==="tb-tosave"){if(v!=="anim"){const s=S.tb.situations.find(x=>x.id===v);if(s) s.board=tbClone(S.tb.match);}tbSaveForm(v);}
   else if(a==="tb-dosave") tbDoSave(v);
   else if(a==="tb-new"){if(B.objects.length&&!S.tb.anim.drillId&&!b.dataset.ok){sheet(`<div class="shead"><h2>Začít nové cvičení?</h2>${closeBtn}</div><p>Rozpracované cvičení není uložené v drillech a zahodí se.</p><div class="row" style="justify-content:flex-end"><button class="btn" data-act="x-close">Ponechat</button><button class="btn pri" data-act="tb-new" data-ok="1">Začít nové</button></div>`,true);return;}
@@ -4388,7 +4513,10 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
   else if(a==="ts-year"){T.year=v;vTesty();}
   else if(a==="ts-new"){T.form={date:todayIso(),disc:T.disc,loc:"Kobylisy",vals:{}};T.back=T.view==="new"?"rank":T.view;T.view="new";vTesty();}
   else if(a==="ts-cancel"){T.view=T.back||"rank";T.form=null;vTesty();}
-  else if(a==="ts-save"){const f=T.form,out=[];Object.entries(f.vals).forEach(([pid,val])=>{const n=parseFloat(String(val).replace(",","."));if(isFinite(n)) out.push({id:"t"+Date.now().toString(36)+pid,pid:+pid,disc:f.disc,date:f.date,value:n,season:seasonOf(f.date),arch:false,loc:f.loc||""});});
+  else if(a==="ts-save"){const f=T.form,out=[];
+    const wrong=Object.entries(f.vals).find(([,val])=>String(val).trim()&&!(/^\d+([.,]\d+)?$/.test(String(val).trim())&&parseFloat(String(val).replace(",","."))>0));
+    if(wrong){toast("Výsledek „"+String(wrong[1]).trim()+"“ není číslo. Opravte ho, zatím se nic neuložilo.");document.querySelector(`[data-tsv="${wrong[0]}"]`)?.focus();return;}
+Object.entries(f.vals).forEach(([pid,val])=>{const n=parseFloat(String(val).replace(",","."));if(isFinite(n)) out.push({id:"t"+Date.now().toString(36)+pid,pid:+pid,disc:f.disc,date:f.date,value:n,season:seasonOf(f.date),arch:false,loc:f.loc||""});});
     if(!out.length){toast("Vyplňte aspoň jeden výsledek.");return;}S.tests.push(...out);save();T.disc=f.disc;T.view="rank";T.form=null;vTesty();toast("Uloženo "+out.length+" výsledků.");}
   else if(a==="ts-player"){openPlayer(+b.dataset.id,"test");ui.pc.disc=T.disc;renderPlayer();}
 });
@@ -4414,6 +4542,7 @@ function ncEnsure(){
     snaps:[{id:"z2",at:"2026-11-10T21:05",name:"Před turnajem",by:"Vy",auto:false},{id:"z1",at:"2026-11-01T03:00",name:"Automatická záloha",by:"aplikace",auto:true}],
     discOff:[],discNew:[]};
   if(!S.sys.season)S.sys.season="2026/27";
+  addImportedDiscs();
 }
 ncEnsure();
 
@@ -4830,23 +4959,127 @@ function vSystem(){
       <p class="small muted">Hromadná synchronizace a test spojení z dnešní verze odpadají, data se ukládají po jednotlivých záznamech.</p></section>
     <section class="card sy"><div class="row" style="justify-content:space-between"><h2>Zálohy</h2><button class="btn pri" data-act="sy-snap"${adm?"":" disabled"}>Vytvořit zálohu</button></div>
       <ul class="list">${Y.snaps.map(s=>`<li style="align-items:center"><i class="dot ok"></i><span style="flex:1"><b>${esc(s.name)}</b><br><span class="small muted">${dmy(s.at.slice(0,10))} ${esc(s.at.slice(11,16))} · ${esc(s.by)}</span></span><button class="btn sm" data-act="sy-restore" data-id="${s.id}"${adm?"":" disabled"}>Obnovit…</button></li>`).join("")}</ul>
-      <p class="small muted">Automatická záloha jednou denně, ruční před turnajem nebo před importem.${adm?"":" Zálohy vytváří a obnovuje administrátor."}</p></section>
+      <p class="note">Tady je zatím jen ukázka, žádná záloha se nevytváří. Skutečnou zálohu stáhnete tlačítkem Stáhnout export JSON.</p><p class="small muted">V ostré verzi: automatická záloha jednou denně, ruční před turnajem nebo před importem.${adm?"":" Zálohy vytváří a obnovuje administrátor."}</p></section>
     <section class="card sy"><h2>Export a čistý start</h2><p class="small muted">Všechna data (včetně uložených tréninků a historie hráček) v jednom souboru JSON.</p>
       <div class="row"><button class="btn" data-act="sy-export">Stáhnout export JSON</button><button class="btn" type="button" data-act="assistant-export">Podklady pro asistenta (bez jmen)</button><label class="btn" style="cursor:pointer">Obnovit ze souboru<input type="file" id="coach-backup-import" accept=".json,application/json" hidden></label><a class="btn" href="#drilly">Zkontrolovat duplicity drillů</a>${S.cleanMode?'<button class="btn" data-act="reset">Načíst ukázková data</button>':'<button class="btn" data-act="clean-demo">Vyčistit ukázková data</button>'}</div></section>
-    <section class="card sy"><h2>Zkušební import z Coach Pro</h2><p class="small muted">Vyberte export JSON z dnešního Coach Pro. Prototyp ho jen přečte, vypíše počty a nic neuloží. Soubor neopustí váš počítač.</p>
+    <section class="card sy"><h2>Převod ze starého Coach Pro</h2><p class="small muted">Vyberte soubor z tlačítka Export Vše. Nejdřív uvidíte počty, uloží se až po potvrzení. Soubor zůstane ve vašem zařízení, PIN ani klíč k AI se nepřebírají. Stará verze se nezmění.</p>${U.undo?'<div class="row"><span class="pill ok">Převod je uložený</span><button class="btn" data-act="sy-impundo">Vrátit převod</button></div>':""}
       <label class="btn" style="align-self:start;cursor:pointer">Vybrat soubor JSON<input type="file" id="sy-file" accept=".json,application/json" hidden></label>
-      ${I?(I.error?`<p class="note">${esc(I.error)}</p>`:`<p class="small"><b>${esc(I.name)}</b> · ${I.kb} kB</p><div class="tw"><table><thead><tr><th>V souboru</th><th style="text-align:right">Počet</th></tr></thead><tbody>${I.rows.map(([n,c])=>`<tr><td>${esc(n)}</td><td class="num" style="text-align:right"><b>${c}</b></td></tr>`).join("")}</tbody></table></div>${I.warn.length?`<p class="note">${I.warn.map(esc).join("<br>")}</p>`:""}<p class="small muted">Takhle bude vypadat kontrola počtů po každém zkušebním převodu v etapě 1.</p>`):""}</section></div>`;}
+      ${I?(I.error?`<p class="note">${esc(I.error)}</p>`:`<p class="small"><b>${esc(I.name)}</b> · ${I.kb} kB</p><div class="tw"><table><thead><tr><th>V souboru</th><th style="text-align:right">Počet</th></tr></thead><tbody>${I.rows.map(([n,c])=>`<tr><td>${esc(n)}</td><td class="num" style="text-align:right"><b>${c}</b></td></tr>`).join("")}</tbody></table></div>${I.warn.length?`<p class="note">${I.warn.map(esc).join("<br>")}</p>`:""}<p class="small">${I.diff?`Pozor: u ${I.diff} zápasů nesedí počet akcí nebo skóre.`:"Skóre a počet akcí sedí u všech zápasů."}</p>${U.impRaw?`<p class="small muted">${S.cleanMode?"Co jste do nové verze zapsali sami, zůstane. Dřív převedené zápasy, tréninky a testy se nahradí novými.":"Ukázková data se nahradí vašimi. Vlastní uložené tréninky a knihovna cvičení zůstanou."}</p><div class="row"><button class="btn" data-act="sy-export">1. Stáhnout zálohu</button><button class="btn pri" data-act="sy-impgo">2. Převést data</button></div>`:""}`):""}</section></div>`;}
   $("#view").innerHTML=`<div class="head"><div><h1>Systém</h1><p class="muted">Účty, kategorie, zálohy a nastavení klubu. Vychází z dnešní sekce Systém, PINy nahrazuje přihlášení.</p></div><span class="pill ${adm?"ok":""}">${adm?"zobrazeno jako administrátorka":"zobrazeno jako trenérka"}</span></div>
     <div class="seg2 wrap">${SY_TABS.map(([k,n])=>`<button data-act="sy-tab" data-v="${k}" aria-pressed="${U.tab===k}">${n}${!adm&&(k==="lide"||k==="klub")?" 🔒":""}</button>`).join("")}</div>${h}`;
 }
-function syImport(file){const U=ui.sy;const r=new FileReader();
+/* ---------- Převod ze starého Coach Pro (3.32.6): čte jen potřebné části, PIN ani klíč k AI se nepřebírají ---------- */
+const cpStr=(x,n)=>String(x==null?"":x).trim().slice(0,n||200);
+const cpSafe=(x,n)=>cpStr(x,n).replace(/[<>&"'\x60]/g,""); // texty, které se jinde vypisují bez ošetření
+const cpList=x=>Array.isArray(x)?x.filter(Boolean):x&&typeof x==="object"?Object.values(x).filter(Boolean):[];
+/* turnaje ze staré verze mají datum i jako „17.–18.10.2026“, bere se první den */
+function cpDate(x){
+  const t=cpStr(x,40);let m=t.match(/^(\d{4})-(\d{2})-(\d{2})/),y,mo,d;
+  if(m){y=+m[1];mo=+m[2];d=+m[3];}
+  else{m=t.match(/^(\d{1,2})\.\s*(?:(\d{1,2})\.\s*)?(\d{4})?(?:\s*[–-]\s*\d{1,2}\.\s*(\d{1,2})\.\s*(\d{4})?)?/);if(!m) return "";
+    d=+m[1];mo=+(m[2]||m[4]);y=+(m[3]||m[5]);}
+  const c=new Date(y,mo-1,d);return y>1990&&c.getFullYear()===y&&c.getMonth()===mo-1&&c.getDate()===d?iso(y,mo-1,d):"";
+}
+const CP_TYPES=new Set(["goal","miss","save","error","yellow","red","2min","assist","def_plus","def_minus","penalty_missed",1,2,3,4,5,6,7,8].map(x=>typeof x==="number"?"reserve_"+x:x));
+const cpTime=x=>/^\d{2}:\d{2}/.test(cpStr(x,8))?cpStr(x,5):"";
+function cpConvert(raw,cur){
+  const d=raw&&raw.data&&typeof raw.data==="object"&&!Array.isArray(raw.data)?raw.data:raw||{},warn=[],today=todayIso();
+  if(!Array.isArray(d.players)||!Array.isArray(d.matches)) throw new Error("V souboru nejsou hráčky a zápasy. Použijte ve starém Coach Pro tlačítko Export Vše.");
+  const teams={};cpList(d.teams).forEach(t=>{const hit=TEAMS.find(x=>norm(x.name)===norm(cpStr(t.name))||norm(x.short)===norm(cpStr(t.shortName)));teams[t.id]=hit?hit.id:"";});
+  if(!Object.values(teams).includes(TEAM)) throw new Error("V souboru chybí kategorie "+team(TEAM).name+".");
+  const mine=x=>teams[x.teamId]===TEAM,old=cpList(d.teams).find(t=>teams[t.id]===TEAM),own=cur.cleanMode?cur:{players:[],matches:[],mfolders:[],units:[],tests:[],archive:[]};
+  const stamp=Date.now().toString(36);let seq=Math.max(1000,...own.players.map(p=>+p.id||0));
+  /* hráčky: stejné staré ID nebo stejné jméno a ročník = stejná hráčka, číslo v nové verzi jí zůstane */
+  const ids={},usedOwn=new Set();
+  const players=d.players.map(o=>{const name=cpStr(o.name,120),year=parseInt(o.birthYear,10)||null;
+    const same=own.players.filter(p=>!usedOwn.has(p.id)&&norm(p.name)===norm(name)&&(!p.year||!year||p.year===year));
+    const ex=own.players.find(p=>p.cp===String(o.id))||(same.length===1&&!same[0].cp?same[0]:null);
+    const id=ex?ex.id:++seq;ids[o.id]=id;if(ex) usedOwn.add(ex.id);
+    const tm=[...new Set(cpList(o.teamIds).map(t=>teams[t]).filter(Boolean))],num=cpStr(o.number,6);
+    const notes=cpList(o.notes).map(n=>(cpDate(n.date)?dmy(cpDate(n.date))+": ":"")+cpStr(n.text,2000)).concat([o.attendanceNotes,o.gameInfo].map(x=>cpStr(x,2000))).filter(Boolean).join("\n");
+    return {id,name:name||"Bez jména",num:num===""?null:/^\d+$/.test(num)?+num:num,year,teams:tm,cp:String(o.id),
+      notes:ex&&ex.notes?(notes&&!ex.notes.includes(notes)?ex.notes+"\n"+notes:ex.notes):notes};});
+  const dup={};players.forEach(p=>{const k=norm(p.name);dup[k]=(dup[k]||0)+1;});const dups=players.filter((p,i,a)=>dup[norm(p.name)]>1&&a.findIndex(q=>norm(q.name)===norm(p.name))===i);
+  if(dups.length) warn.push("Stejné jméno má víc hráček: "+dups.map(p=>p.name).join(", ")+". Zůstanou každá zvlášť.");
+  const noTeam=players.filter(p=>!p.teams.length).length;if(noTeam) warn.push("Bez kategorie: "+noTeam+" hráček. Najdete je v Hráčky → Klub (vše).");
+  let gone=0;const pid=(x,guests)=>{const k=String(x);if(guests&&guests[k]) return guests[k];if(!(k in ids)){ids[k]=++seq;gone++;}return ids[k];};
+  let badEv=0;const badDate=[];
+  /* zápasy */
+  const folderIds={},folders=cpList(d.folders).filter(mine).map((f,i)=>{const ex=own.mfolders.find(x=>x.cp===String(f.id)),id=ex?ex.id:"cpf"+stamp+i;folderIds[f.id]=id;
+    return Object.assign({},ex,{id,cp:String(f.id),name:cpStr(f.name,120)||"Turnaj",dateFrom:cpDate(f.dateFrom),dateTo:cpDate(f.dateTo),location:cpStr(f.location),vehicles:cpCars(f,pid)});});
+  const conv=(m,i,pre,fmap,res)=>{const guests={},gl=cpList(m.guestPlayers).map((g,k)=>{const id="g_cp"+pre+i+"_"+k;guests[String(g.id)]=id;return {id,name:cpStr(g.name,120),num:cpSafe(g.number,6)||"?"};});
+    let date=cpDate(m.date);if(!date){const f=cpList(d.folders).find(x=>x.id===m.folderId);date=f&&cpDate(f.dateFrom)||today;badDate.push(cpStr(m.opponent,60));}
+    const opp=x=>{const t=cpStr(x,20);return /^opp_/.test(t)?"opp_"+t.slice(4).replace(/[^\p{L}\p{N}-]/gu,"").slice(0,6):"opponent";};
+    const isOpp=x=>x==null||x===""||x==="opponent"||/^opp_/.test(String(x));
+    const events=cpList(m.events).filter(e=>{const ok=CP_TYPES.has(e.type);if(!ok) badEv++;return ok;}).map((e,k)=>{const away=e.team==="away",o={id:"cpe"+pre+i+"_"+k,ts:+e.timestamp||k,type:e.type,team:away?"away":"home",playerId:isOpp(e.playerId)?opp(e.playerId):pid(e.playerId,guests)};
+      if(+e.sector>=1&&+e.sector<=6) o.sector=+e.sector;if(away) o.opponentPlayerId=opp(e.opponentPlayerId||(isOpp(e.playerId)?e.playerId:""));
+      if(/^reserve_/.test(e.type)) o.rl=cpStr(e.reserveLabel||(res||[])[+e.type.slice(8)-1],20);return o;});
+    const positions={};Object.entries(m.playerPositions||{}).forEach(([k,v])=>{if(POSTS.some(p=>p[0]===v)) positions[pid(k,guests)]=v;});
+    return {opponent:cpStr(m.opponent,120)||"Soupeř",date,time:cpTime(m.time),folderId:fmap[m.folderId]||"default",status:m.status==="finished"?"finished":"live",
+      nominated:[...new Set(cpList(m.nominatedPlayerIds).map(x=>pid(x,guests)))],events,positions,guests:gl,ourScore:+m.ourScore||0,oppScore:+m.opponentScore||0,location:cpStr(m.location),vehicles:cpCars(m,pid)};};
+  const res=cpList(old.reserveLabels).length?Array.from({length:8},(_,i)=>cpStr(old.reserveLabels[i],10)):null,srcM=d.matches.filter(mine);
+  const matches=srcM.map((m,i)=>{const ex=own.matches.find(x=>x.cp===String(m.id));return Object.assign({},ex,conv(m,i,"m"+stamp,folderIds,res),{id:ex?ex.id:"cpm"+stamp+i,cp:String(m.id)});});
+  const lost=srcM.filter(m=>m.folderId&&!["default","active_all"].includes(m.folderId)&&!folderIds[m.folderId]).length;if(lost) warn.push("U "+lost+" zápasů chybí v souboru jejich složka, budou ve Volných zápasech.");
+  /* tréninky: budoucí mají ve staré verzi předvyplněnou docházku, ta se nebere */
+  const ownU=own.units.filter(u=>!u.cp),fill={};let skipU=0;
+  const units=cpList(d.trainings).filter(t=>mine(t)&&t.eventType!=="match").map((t,i)=>{const date=cpDate(t.date);if(!date){skipU++;return null;}
+    const att=date<=today&&t.attendance?Object.entries(t.attendance).filter(([,v])=>v===true).map(([k])=>pid(k)):null,ex=own.units.find(u=>u.cp===date);
+    const mineU=ownU.find(u=>u.date===date);if(mineU){if(!Array.isArray(mineU.att)&&att) fill[mineU.id]=att;return null;}
+    const text=[cpStr(t.activities,4000),cpStr(t.notes,2000)].filter(Boolean).join("\n");
+    return Object.assign({},ex,{id:ex?ex.id:"cpu"+stamp+i,cp:date,date,time:cpTime(t.time),dur:+t.duration||90,focus:cpSafe(t.title,60)||"Trénink",drills:ex&&ex.drills||[],att,planned:!att,
+      note:ex&&ex.note||(text?{ok:text,bad:"bez poznámky",again:"bez poznámky",rate:0,src:"text",voice:""}:null)});}).filter(Boolean);
+  if(skipU) warn.push("Tréninky bez platného data, vynechané: "+skipU+".");
+  /* testy, i vlastní disciplíny kategorie */
+  const discs=[],custom=cpList(d.testDisciplines).concat(cpList(d.teams).flatMap(t=>cpList(t.customTestDisciplines)));
+  const disc=t=>{const raw=cpStr(t.disciplineId,60),hit=DISC.find(x=>x.id===raw);if(hit) return hit.id;const id="cp_"+raw.replace(/[^\w-]/g,"_");
+    if(!discs.some(x=>x.id===id)){const c=custom.find(x=>String(x.id)===raw)||{};discs.push({id,name:cpSafe(c.name||t.disciplineName,60)||"Vlastní test",unit:cpSafe(c.unit||t.disciplineUnit,12),hi:!!c.betterIsHigher});
+      if(!c.name) warn.push("U testu „"+(cpSafe(t.disciplineName,60)||raw)+"“ soubor neříká, jestli je lepší vyšší, nebo nižší hodnota. Beru nižší.");}return id;};
+  const tests=[],seenT=new Set(own.tests.filter(t=>!t.cp).map(t=>[t.pid,t.disc,t.date,t.value].join("|")));
+  const addT=(list,arch,pmap)=>cpList(list).forEach(t=>{const date=cpDate(t.date),value=parseFloat(String(t.value).replace(",","."));if(!date||!isFinite(value)) return;
+    const o={pid:pmap(t.playerId),disc:disc(t),date,value},k=[o.pid,o.disc,date,value].join("|");if(seenT.has(k)) return;seenT.add(k);tests.push(Object.assign(o,{id:"cpt"+stamp+tests.length,cp:1,season:seasonOf(date),arch,loc:cpStr(t.location,80)}));});
+  addT(d.testRecords||d.testing,false,x=>pid(x));
+  /* uzavřené sezóny: v historii hráčky zůstanou i zápasy z kategorie, kde tehdy hrála */
+  const archive=cpList(d.archivedSeasons||d.archive).map((a,i)=>{const snap=cpList(a.playersSnapshot),map={};
+    snap.forEach(p=>{if(p.id in ids&&players.some(q=>q.cp===String(p.id))) map[p.id]=ids[p.id];else{const hit=players.filter(q=>norm(q.name)===norm(cpStr(p.name)));if(hit.length===1) map[p.id]=hit[0].id;}});
+    const ap=(x,g)=>g&&g[String(x)]||map[x]||pid(x),back=pid2=>ap(pid2);
+    const ms=cpList(a.matches).map((m,k)=>{const keep=Object.assign({},ids);Object.assign(ids,map);const c=conv(m,k,"a"+i+stamp,{},null);Object.keys(ids).forEach(q=>{if(q in keep) ids[q]=keep[q];});c.id="cpa"+stamp+i+"_"+k;return c;});
+    const tr=cpList(a.trainings).filter(t=>cpDate(t.date)&&t.attendance),att={},of={};
+    tr.forEach(t=>Object.entries(t.attendance).forEach(([k,v])=>{if(v===true) att[back(k)]=(att[back(k)]||0)+1;}));
+    snap.forEach(p=>{of[back(p.id)]=tr.filter(t=>cpList(p.teamIds).includes(t.teamId)).length;});
+    addT(a.testing,true,back);
+    return {id:"cps"+stamp+i,cp:String(a.id),name:cpStr(a.name,80)||"Dřívější sezóna",endDate:cpDate(a.endDate)||today,matches:ms,training:{total:tr.length,att,of}};});
+  /* cvičení s videem */
+  const urls=new Set((cur.drills||[]).map(x=>cpStr(x.video,600)).filter(Boolean)),drills=[];
+  cpList(d.drills).forEach((x,i)=>{const ts=cpList(x.teamIds);if(ts.length&&!ts.some(t=>teams[t]===TEAM)) return;
+    [...new Set([x.instagramUrl,x.mediaUrl].concat(cpList(x.mediaGallery)).map(u=>cpStr(u,600)).filter(u=>/^https?:\/\/[^\s<>"']+$/i.test(u)))].forEach((u,k)=>{if(urls.has(u)) return;urls.add(u);
+      const c=norm(cpStr(x.category));drills.push({id:"cpv"+stamp+i+"_"+k,kind:"video",cp:1,owner:ME,added:today,name:cpStr(x.name,160)||"Video",video:u,cat:CATS.find(q=>norm(q)===c)||({strelba:"střelba","herni individual":"útok",takticka:"hry",taktika:"hry",hra:"hry",rychlost:"kondice","rychly utok":"útok"})[c]||"útok",
+        min:Math.max(1,Math.min(60,+x.duration||10)),desc:cpStr(x.description,2000)||"Bez popisu.",vf:[],aids:[],tags:cpList(x.tags).map(t=>cpSafe(t,40)),folders:[]});});});
+  const other=d.matches.length-srcM.length;if(other) warn.push("Zápasy jiných kategorií: "+other+". Nepřevádějí se, nová verze zatím pracuje jen s kategorií "+team(TEAM).name+".");
+  if(badDate.length) warn.push("Bez čitelného data: "+badDate.slice(0,5).join(", ")+(badDate.length>5?" a další":"")+". Dostaly datum turnaje nebo dnešní, opravte ho podle staré verze.");
+  if(badEv) warn.push("Neznámé akce v zápisu, vynechané: "+badEv+".");if(gone) warn.push("V zápisech jsou hráčky, které už ve staré soupisce nejsou ("+gone+"). Součty týmu sedí, jen se u nich neukáže jméno.");
+  if(!Array.isArray(d.drills)||!Array.isArray(d.folders)) warn.push("Soubor není z tlačítka Export Vše, chybí v něm turnaje nebo cvičení.");
+  const diff=srcM.filter((m,i)=>matches[i].events.length!==cpList(m.events).length||matches[i].ourScore!==(+m.ourScore||0)||matches[i].oppScore!==(+m.opponentScore||0)).length;
+  return {players,folders,matches,units,fill,tests,archive,drills,discs,res,warn,diff,rows:[["Hráčky v klubu",players.length],["z toho "+team(TEAM).name,players.filter(p=>p.teams.includes(TEAM)).length],["Zápasy",matches.length],["Turnaje a složky",folders.length],["Tréninky",units.length+Object.keys(fill).length],["Výsledky testů",tests.length],["Minulé sezóny",archive.length],["Nová videa cvičení",drills.length]]};
+}
+function cpCars(t,pid){return cpList(t.vehicles).map(v=>({brand:cpStr(v.brand,60),plate:cpStr(v.plate,20),driver:cpStr(v.driverName,120),km:+v.totalKm||0,rate:+v.kmRate||0,pass:cpList(v.passengerIds).map(x=>pid(x))}));}
+function addImportedDiscs(){(S.importDisc||[]).forEach(d=>{if(!DISC.some(x=>x.id===d.id)) DISC.push({id:d.id,name:d.name,unit:d.unit,hi:!!d.hi});});}
+function cpApply(raw){
+  const c=cpConvert(raw,S),n=JSON.parse(JSON.stringify(S)),demo=!n.cleanMode;
+  if(demo){["players","matches","mfolders","units","tests","archive","drafts"].forEach(k=>{n[k]=[];});n.plan.phases={warm:[],main:[],end:[]};delete n.plan.unitId;n.savedTrainings=(n.savedTrainings||[]).filter(t=>t&&t.custom);n.sys.season=seasonOf(todayIso());n.cleanMode=true;n.taskSeed2=true;}
+  const ids=new Set(c.players.map(p=>p.id));
+  n.players=n.players.filter(p=>!ids.has(p.id)).concat(c.players);
+  n.matches=n.matches.filter(m=>!m.cp).concat(c.matches);n.mfolders=n.mfolders.filter(f=>!f.cp).concat(c.folders);
+  n.units=n.units.filter(u=>!u.cp).map(u=>c.fill[u.id]?Object.assign(u,{att:c.fill[u.id],planned:false}):u).concat(c.units);
+  n.tests=n.tests.filter(t=>!t.cp).concat(c.tests);n.archive=n.archive.filter(a=>!a.cp).concat(c.archive);
+  n.drills=c.drills.concat(n.drills);if(c.res) n.reserve=c.res;
+  n.importDisc=(n.importDisc||[]).filter(x=>!c.discs.some(y=>y.id===x.id)).concat(c.discs);
+  const before=JSON.stringify(S);localStorage.setItem(KEY,JSON.stringify(n)); // nejdřív uložit: když dojde místo, zůstane původní stav
+  S=n;ncEnsure();pickCache=null;ui.match=null;ui.mfolder="active";return {before,c};
+}
+function syImport(file){const U=ui.sy;const r=new FileReader();U.impRaw=null;
   r.onerror=()=>{U.imp={error:"Soubor se nepodařilo přečíst."};vSystem();};
-  r.onload=()=>{try{const d=JSON.parse(r.result),N={players:"Hráčky",matches:"Zápasy",trainings:"Tréninky",testing:"Výsledky testů",teams:"Kategorie",categories:"Kategorie drillů",folders:"Složky turnajů",drills:"Drilly",archivedSeasons:"Archivované sezóny"};
-      const rows=Object.keys(d).filter(k=>Array.isArray(d[k])||(d[k]&&typeof d[k]==="object")).map(k=>[N[k]?N[k]+" ("+k+")":k,Array.isArray(d[k])?d[k].length:Object.keys(d[k]).length]);
-      const warn=[];["players","matches","trainings","testing","teams"].forEach(k=>{if(!(k in d)) warn.push("V souboru chybí část „"+k+"“.");});
-      if(Array.isArray(d.players)){const m={};d.players.forEach(p=>{const n=norm(p.name||"");if(n) m[n]=(m[n]||0)+1;});const dup=Object.values(m).filter(c=>c>1).length;if(dup) warn.push("Stejné jméno má víc hráček: "+dup+" případů. Při převodu se ukážou ke kontrole.");}
-      U.imp={name:file.name,kb:Math.round(file.size/1024),rows,warn};}
-    catch(err){U.imp={error:"Soubor není platný JSON: "+String(err.message||err).slice(0,120)};}
+  r.onload=()=>{try{const raw=JSON.parse(r.result),c=cpConvert(raw,S);U.impRaw=raw;U.imp={name:file.name,kb:Math.round(file.size/1024),rows:c.rows,warn:c.warn,diff:c.diff};}
+    catch(err){U.imp={error:err instanceof SyntaxError?"Soubor se nepodařilo přečíst, není to export z Coach Pro.":String(err.message||err).slice(0,200)};}
     vSystem();};
   r.readAsText(file);}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(!b||b.disabled) return;const a=b.dataset.act;if(!a.startsWith("sy-")) return;const Y=S.sys,U=ui.sy||(ui.sy={tab:"ucet"}),id=b.dataset.id,v=b.dataset.v,t=id&&Y.trainers.find(x=>x.id===id);
@@ -4860,12 +5093,12 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
   else if(a==="sy-tdel"){Y.trainers=Y.trainers.filter(x=>x.id!==id);save();toast(t.pending?"Pozvánka je zrušená.":t.name+" už nemá přístup. Jeho záznamy zůstávají.");}
   else if(a==="sy-hentry"){Y.host.entry=v;save();}
   else if(a==="sy-disc"){const i=Y.discOff.indexOf(id);if(i>-1) Y.discOff.splice(i,1);else Y.discOff.push(id);save();}
-  else if(a==="sy-snap"){const n=new Date(),at=todayIso()+"T"+String(n.getHours()).padStart(2,"0")+":"+String(n.getMinutes()).padStart(2,"0");Y.snaps.unshift({id:"z"+Date.now(),at,name:"Ruční záloha",by:"Vy",auto:false});save();toast("Záloha je vytvořená.");}
+  else if(a==="sy-snap"){const n=new Date(),at=todayIso()+"T"+String(n.getHours()).padStart(2,"0")+":"+String(n.getMinutes()).padStart(2,"0");Y.snaps.unshift({id:"z"+Date.now(),at,name:"Ruční záloha",by:"Vy",auto:false});save();toast("Ukázka: přibyl jen řádek v seznamu. Skutečnou zálohu stáhne Stáhnout export JSON.");}
   else if(a==="sy-restore"){const s=Y.snaps.find(x=>x.id===id);sheet(`<div class="shead"><div><h2>Obnovit ze zálohy?</h2><p class="muted">${esc(s.name)} · ${dmy(s.at.slice(0,10))} ${esc(s.at.slice(11,16))}</p></div>${closeBtn}</div>
       <p>Data kategorie se vrátí do stavu ze zálohy. Všechno, co přibylo potom, se ztratí. Před obnovou se sama udělá nová záloha dnešního stavu.</p><div class="row"><button class="btn pri" data-act="sy-restore2">Obnovit</button><button class="btn" data-act="x-close">Zrušit</button></div>`,true);return;}
   else if(a==="sy-restore2"){closeSheet();toast("V prototypu se nic neobnovuje, data zůstala.");return;}
   else if(a==="sy-season"){const cur=S.sys.season||"2026/27";sheet(`<div class="shead"><div><h2>Ukončit sezónu ${esc(cur)}?</h2><p class="muted">Dělá administrátor jednou ročně.</p></div>${closeBtn}</div>
-      <ul class="list"><li><i class="dot ok"></i>Zápasy a docházka sezóny se uzavřou do archivu sezón (výkony na kartách hráček zůstanou trvale).</li><li><i class="dot ok"></i>Dosavadní testy hráček se uzamknou jako historie a křivka vývoje pokračuje do nové sezóny.</li><li><i class="dot ok"></i>Vaše uložené tréninky, šablona týdne a knihovna cvičení zůstávají připravené na novou sezónu.</li><li><i class="dot"></i>Aktuální kalendář a zápasy se vyprázdní pro nový ročník.</li></ul>
+      <ul class="list"><li><i class="dot ok"></i>Zápasy a docházka sezóny se uzavřou do archivu sezón (výkony na kartách hráček zůstanou trvale).</li><li><i class="dot ok"></i>Dosavadní testy hráček se uzamknou jako historie a křivka vývoje pokračuje do nové sezóny.</li><li><i class="dot ok"></i>Vaše uložené tréninky, šablona týdne a knihovna cvičení zůstávají připravené na novou sezónu.</li><li><i class="dot ok"></i>Tréninky, deník, turnaje a nedohrané zápasy se uloží do archivu sezóny a jsou i v exportu. Prohlížet je tu zatím nejde.</li><li><i class="dot"></i>Aktuální kalendář a zápasy se vyprázdní pro nový ročník.</li></ul>${S.matches.some(m=>m.status!=="finished")?`<p class="note">Nedohrané zápasy: ${S.matches.filter(m=>m.status!=="finished").length}. Do statistik hráček se započítají jen zápasy uložené tlačítkem Uložit.</p>`:""}
       <div class="row"><button class="btn pri" data-act="sy-season2">Rozumím, ukončit sezónu</button><button class="btn" data-act="x-close">Zrušit</button></div>`,true);return;}
   else if(a==="sy-season2"){
     const cur=S.sys.season||"2026/27";
@@ -4873,10 +5106,12 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
     const next=(y0+1)+"/"+String((y0+2)%100).padStart(2,"0");
     const past=S.units.filter(u=>Array.isArray(u.att));
     const finished=S.matches.filter(m=>m.status==="finished");
-    if(past.length||finished.length){
+    if(S.units.length||S.matches.length||S.mfolders.length||S.drafts.length){
       const attMap={};
       past.forEach(u=>new Set(u.att).forEach(pid=>{attMap[pid]=(attMap[pid]||0)+1;}));
-      S.archive.unshift({id:"s"+Date.now(),name:"Sezóna "+cur,endDate:todayIso(),matches:JSON.parse(JSON.stringify(finished)),training:{total:past.length,att:attMap}});
+      S.archive.unshift({id:"s"+Date.now(),name:"Sezóna "+cur,endDate:todayIso(),matches:JSON.parse(JSON.stringify(finished)),training:{total:past.length,att:attMap},
+        // celý obsah sezóny, aby se při uzávěrce nic neztratilo
+        full:JSON.parse(JSON.stringify({units:S.units,folders:S.mfolders,drafts:S.drafts,open:S.matches.filter(m=>m.status!=="finished")}))});
     }
     S.tests.forEach(t=>{t.arch=true;});
     S.units=[];S.matches=[];S.mfolders=[];S.drafts=[];
@@ -4885,6 +5120,12 @@ document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(
     save();closeSheet();vSystem();
     toast("Sezóna "+cur+" je uzavřená. Historie hráček i vaše uložené tréninky pokračují do sezóny "+next+".");
     return;}
+  else if(a==="sy-impgo"){if(!U.impRaw) return;
+    if(!confirm("Převést data ze starého Coach Pro do nové verze?\n\n"+(S.cleanMode?"Dřív převedené zápasy, tréninky a testy se nahradí. Co jste zapsali přímo sem, zůstane.":"Ukázková data se nahradí vašimi."))) return;
+    try{const o=cpApply(U.impRaw);U.undo=o.before;U.impRaw=null;U.imp=null;updateTopBar();toast("Převedeno: "+o.c.players.length+" hráček a "+o.c.matches.length+" zápasů.");}
+    catch(err){toast("Převod se neuložil, data zůstala beze změny. "+(err&&err.name==="QuotaExceededError"?"V prohlížeči došlo místo.":String(err.message||err).slice(0,120)));}}
+  else if(a==="sy-impundo"){if(!U.undo||!confirm("Vrátit stav před převodem? Zmizí i to, co jste zapsali po něm.")) return;
+    try{localStorage.setItem(KEY,U.undo);S=JSON.parse(U.undo);U.undo=null;ncEnsure();pickCache=null;ui.match=null;ui.mfolder="active";updateTopBar();toast("Převod je vrácený.");}catch(_){toast("Vrácení se nepovedlo.");}}
   else if(a==="sy-export"){const txt=JSON.stringify(S,null,1);
     if(LOCAL||isOnlineApp){try{const u=URL.createObjectURL(new Blob([txt],{type:"application/json"})),l=document.createElement("a");l.href=u;l.download="coach-pro-2-zaloha-"+todayIso()+".json";document.body.appendChild(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);toast("Export se stahuje.");}catch(_){toast("Stažení se nepovedlo.");}}
     else (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Export je zkopírovaný ("+Math.round(txt.length/1024)+" kB).")).catch(()=>toast("Kopírování prohlížeč nepovolil."));
